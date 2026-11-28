@@ -275,7 +275,7 @@ En el panel, *Editar agencia → Ver el ejemplo de precios*: en una agencia vac�
 
 ## Cotizador propio (`/reservar`)
 
-Es la página pública donde el cliente elige fechas, lugares, auto y adicionales y ve el precio final. El precio lo calcula siempre `computeQuote` a través de `POST /api/public/chat/quote`, el mismo que usa el asistente de la web: es el punto a reutilizar al unir otros cotizadores. Otro sistema o un aviso pueden mandar directo con las fechas elegidas: `/reservar?desde=AAAA-MM-DD&dias=3`.
+Es la página pública donde el cliente elige fechas, lugares, auto y adicionales y ve el precio final. El precio lo calcula siempre `computeQuote` a través de `POST /api/public/chat/quote`, el mismo que usa el asistente de la web: es el punto a reutilizar al unir otros cotizadores. Otro sistema, la página de la agencia o un aviso pueden mandar directo con lo ya elegido: `/reservar?desde=AAAA-MM-DD&dias=3`, y también con horas y lugares (por código de sucursal): `&hora=HH:MM&hasta=AAAA-MM-DD&hora_hasta=HH:MM&retiro=CODIGO&devolucion=CODIGO`.
 
 ## Conexión con el cotizador de discoverushuaia.com.ar
 
