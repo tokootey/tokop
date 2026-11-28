@@ -5496,7 +5496,7 @@ on(/^\/config$/, async (view) => {
       { name: 'prices_include_tax', label: 'Las tarifas incluyen el impuesto', type: 'checkbox' },
       { name: 'tax_id_label', label: 'Nombre de la identificación fiscal (CUIT, RUT, RFC, NIF…)' },
       { name: 'locale', label: 'Formato de números y fechas', type: 'select', options: LOCALES },
-      { name: 'timezone', label: 'Zona horaria de la agencia (para el día de la caja y los horarios que anota el sistema)', type: 'select', options: [['', 'La del servidor (como siempre)'], ['America/Panama', 'Panamá'], ['America/Argentina/Buenos_Aires', 'Argentina'], ['America/Santiago', 'Chile'], ['America/Montevideo', 'Uruguay'], ['America/Bogota', 'Colombia'], ['America/Lima', 'Perú'], ['America/Mexico_City', 'México (centro)'], ['America/Costa_Rica', 'Costa Rica']] },
+      { name: 'timezone', label: 'Zona horaria de la agencia (para el día de la caja y los horarios que anota el sistema)', type: 'select', options: [['', 'La del servidor (como siempre)'], ['America/Panama', 'Panamá'], ['America/Argentina/Buenos_Aires', 'Argentina'], ['America/Santiago', 'Chile'], ['America/Montevideo', 'Uruguay'], ['America/Bogota', 'Colombia'], ['America/Lima', 'Perú'], ['America/Mexico_City', 'México (centro)'], ['America/Costa_Rica', 'Costa Rica'], ['America/Santo_Domingo', 'República Dominicana']] },
       { name: 'turnaround_minutes', label: 'Minutos libres entre la devolución de un auto y su próximo alquiler', type: 'number', attrs: 'min="0"' },
       { name: 'dynamic_pricing_rules', label: 'Subir precios según ocupación (ocupación:recargo, por ejemplo 70:10, 90:20)', when: () => !choferesMode() },
       { name: 'min_driver_age', label: 'Edad mínima del conductor', type: 'number' },
@@ -6708,12 +6708,15 @@ async function bookingPage() {
   const t = new Date();
   let from = new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1, 10, 0);
   let to = addDays(from, 3);
-  // Se puede entrar con las fechas elegidas (?desde=AAAA-MM-DD&dias=3): así otro cotizador o un aviso pueden mandar directo acá.
+  // Se puede entrar con lo ya elegido: así la página de la agencia, otro cotizador o un aviso mandan directo acá.
+  // ?desde=AAAA-MM-DD&dias=3, o con horas y lugares: &hora=HH:MM&hasta=AAAA-MM-DD&hora_hasta=HH:MM&retiro=CODIGO&devolucion=CODIGO
   const wanted = new URLSearchParams(location.search);
-  const start = /^\d{4}-\d{2}-\d{2}$/.test(wanted.get('desde') || '') ? new Date(`${wanted.get('desde')}T10:00`) : null;
+  const at = (day, hour) => (/^\d{4}-\d{2}-\d{2}$/.test(wanted.get(day) || '') ? new Date(`${wanted.get(day)}T${/^([01]\d|2[0-3]):[0-5]\d$/.test(wanted.get(hour) || '') ? wanted.get(hour) : '10:00'}`) : null);
+  const start = at('desde', 'hora');
   if (start && !Number.isNaN(start.getTime()) && start >= new Date(t.getFullYear(), t.getMonth(), t.getDate())) {
     from = start;
-    to = addDays(from, Math.min(90, Math.max(1, Number(wanted.get('dias')) || 3)));
+    const end = at('hasta', 'hora_hasta');
+    to = end && end > from && end - from <= 90 * 86400000 ? end : addDays(from, Math.min(90, Math.max(1, Number(wanted.get('dias')) || 3)));
   }
   const picked = new Set();
   let options = [];
@@ -6810,6 +6813,11 @@ async function bookingPage() {
         : ''
     }`);
   const form = $('#bk', page);
+  // Lugares que vienen en la dirección, por código de sucursal. Uno que no existe se ignora.
+  for (const [param, field] of [['retiro', 'branch'], ['devolucion', 'return_branch']]) {
+    const opt = form[field] && [...form[field].options].find((o) => o.value.toUpperCase() === (wanted.get(param) || '').toUpperCase());
+    if (opt) form[field].value = opt.value;
+  }
   // Con el banco conectado el cliente elige: con tarjeta paga ahora y la reserva se confirma al pagar; si no, deja el pedido.
   const wantCard = () => Boolean(cfg.pay_gateway && form.pay && form.pay.value === 'tarjeta');
   const payNote = () => (wantCard() ? L('Pagás en la página segura del banco. Al pagar, tu reserva queda confirmada.', 'You pay on the bank’s secure page. Once paid, your booking is confirmed.') : L('No pagás nada ahora. La agencia te confirma por WhatsApp.', 'You pay nothing now. The agency confirms by WhatsApp.'));
