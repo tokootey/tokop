@@ -108,6 +108,9 @@ const reserveNow = () => {
 const strictOn = () => String(state.settings.strict_contract) === '1';
 // Ajustes que cada agencia prende cuando quiere (Configuración): move_confirm, driver_charges, invoice_filters.
 const settingOn = (k) => String(state.settings[k]) === '1';
+/** Miniatura de un archivo que no es foto: PDF o, con el ajuste inspection_videos, Video. */
+const fileWord = (f) => (String(f.mime || f.type).startsWith('video/') ? 'Video' : 'PDF');
+const MAX_VIDEO_MB = 40; // el mismo tope que el servidor (files.js)
 /** Ajuste move_confirm: antes de mover un auto se pregunta, con la placa, de dónde sale y a dónde va. */
 function confirmMove(v, toId) {
   const name = (id) => (state.branches.find((b) => b.id === Number(id)) || { name: 'sin sucursal' }).name;
@@ -280,8 +283,8 @@ function field(f, value) {
   const req = f.required ? ' required' : '';
   if (f.type === 'html') return f.html;
   if (f.type === 'photos') {
-    return `<label class="full">${esc(f.label)}<input name="${f.name}" type="file" accept="image/*,application/pdf" multiple/>
-      <small class="muted">Desde el celular podés sacar las fotos de a una o elegirlas de la galería: se van sumando. Tocá una miniatura para sacarla.</small>
+    return `<label class="full">${esc(f.label)}<input name="${f.name}" type="file" accept="image/*,application/pdf${settingOn('inspection_videos') ? ',video/*' : ''}" multiple/>
+      <small class="muted">Desde el celular podés sacar las fotos de a una o elegirlas de la galería: se van sumando. Tocá una miniatura para sacarla.${settingOn('inspection_videos') ? ` También podés sumar videos cortos (hasta ${MAX_VIDEO_MB} MB cada uno, unos 20 segundos).` : ''}</small>
       <div class="thumbs photo-preview" style="margin-top:8px"></div></label>`;
   }
   if (f.type === 'checkbox') {
@@ -347,7 +350,7 @@ function setPhotos(input, files) {
   if (!box) return;
   box.querySelectorAll('img').forEach((img) => URL.revokeObjectURL(img.src));
   box.innerHTML = files
-    .map((f, i) => `<button type="button" class="thumb" data-unpick="${i}" title="Sacar ${esc(f.name)}">${f.type.startsWith('image/') ? `<img alt="${esc(f.name)}" src="${URL.createObjectURL(f)}"/>` : 'PDF'}</button>`)
+    .map((f, i) => `<button type="button" class="thumb" data-unpick="${i}" title="Sacar ${esc(f.name)}">${f.type.startsWith('image/') ? `<img alt="${esc(f.name)}" src="${URL.createObjectURL(f)}"/>` : fileWord(f)}</button>`)
     .join('') + (files.length ? `<small class="muted">${files.length} archivo${files.length > 1 ? 's' : ''} elegido${files.length > 1 ? 's' : ''}</small>` : '');
 }
 document.addEventListener('change', (e) => {
@@ -685,13 +688,15 @@ on(/^\/panel$/, async (view) => {
     const where = out ? r.pickup_branch_name : r.return_branch_name;
     const late = at.slice(0, 10) < d.now.slice(0, 10);
     // Frases con datos en el medio: se arman en cada idioma (i18n.js no las puede traducir por pedazos).
-    const when = late
+    const when = !out && r.received_at
+      ? `Recibido el ${fmtDT(r.received_at)} · falta la inspección`
+      : late
       ? `${out ? L('Tenía que salir el', 'Was due out on') : L('Tenía que volver el', 'Was due back on')} ${dayName(at)}`
       : `${fmtDT(at).slice(11)}${where ? ` ${L('en', 'at')} ${esc(where)}` : ''}`;
     const extra = out ? ` · ${L('vuelve el', 'returns on')} ${dayName(r.return_at)}` : '';
     const action = out
       ? `<a class="btn primary" href="#/reservas/${r.id}?accion=checkout">${ICON.key}Entregar el auto</a>`
-      : `<a class="btn back" href="#/reservas/${r.id}?accion=checkin">${ICON.in}Recibir el auto</a>`;
+      : `<a class="btn back" href="#/reservas/${r.id}?accion=checkin">${ICON.in}${r.received_at ? 'Completar la inspección' : 'Recibir el auto'}</a>`;
     return `<div class="trip ${kind}">
       <div class="trip-top" data-href="#/reservas/${r.id}">
         ${who(r, `<small>${car(r)}</small><small>${when}${extra}</small>`)}
@@ -952,7 +957,7 @@ async function auxTrip(r) {
     return `<h3 style="margin-top:12px">${STAGE_LABEL[stage]} <small class="muted">(${list.length})</small></h3>
       <div class="thumbs">${
         list
-          .map((f) => `<a class="thumb" target="_blank" rel="noopener" title="${esc(f.name)}">${f.mime.startsWith('image/') ? `<img alt="${esc(f.name)}" data-thumb="${f.id}"/>` : `<span data-thumb="${f.id}">PDF</span>`}</a>`)
+          .map((f) => `<a class="thumb" target="_blank" rel="noopener" title="${esc(f.name)}">${f.mime.startsWith('image/') ? `<img alt="${esc(f.name)}" data-thumb="${f.id}"/>` : `<span data-thumb="${f.id}">${fileWord(f)}</span>`}</a>`)
           .join('') || '<span class="muted">Sin fotos todavía.</span>'
       }</div>`;
   };
@@ -2280,7 +2285,10 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
   if (partiesOn() && ['pendiente', 'confirmada', 'en_curso'].includes(r.status)) more.push('<button data-act="parties">Titular y conductores adicionales</button>');
   const hotelOpen = ['pendiente', 'confirmada', 'en_curso'].includes(r.status);
   if (hotelOpen && !r.hotel && !choferesMode()) more.push('<button data-act="hotel">Entregar o retirar en un hotel</button>');
-  if (r.status === 'en_curso') actions.push(`<button class="btn ok" data-act="checkin">${ICON.in}Registrar devolución</button>`);
+  // Ajuste quick_return: el auto puede volver ahora y la inspección (km, combustible, fotos) completarse después.
+  const received = r.contract && r.contract.received_at;
+  if (r.status === 'en_curso') actions.push(`<button class="btn ok" data-act="checkin">${ICON.in}${received ? 'Completar la inspección' : 'Registrar devolución'}</button>`);
+  if (r.status === 'en_curso' && settingOn('quick_return') && !received && !r.periods.length) actions.push('<button class="btn" data-act="receive">Recibir sin inspección</button>');
   // La pre-entrega es sólo para la entrega no presencial (o si ya se hizo una).
   if (!choferesMode() && r.status === 'confirmada' && (r.express || (r.signature && r.signature.pre_delivery))) {
     actions.push(`<button class="btn" data-act="preDelivery">${ICON.key}${r.signature && r.signature.pre_delivery ? 'Cambiar la pre-entrega' : 'Pre-entrega'}</button>`);
@@ -2315,6 +2323,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       ${r.external_id ? `<small class="muted">Id en cotizador: ${esc(r.external_id)}</small>` : ''}</div>
       <div class="actions no-print">${actions.join('')}</div>
     </div>
+    ${r.status === 'en_curso' && received ? `<div class="notice warn no-print"><b>Auto recibido el ${fmtDT(received)}: falta la inspección.</b> El contrato sigue abierto y el auto no se puede entregar a otro cliente hasta cargar el km, el combustible y las fotos con "Completar la inspección".</div>` : ''}
     <div class="detail">
       <div class="col">
       <div class="card">
@@ -2615,6 +2624,10 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         if (v && v.fuel !== undefined) $('#modal-body [name=out_fuel]').value = v.fuel;
       });
     },
+    receive: async () => {
+      if (!(await confirmModal({ title: `Recibir sin inspección · ${r.code}`, text: 'El auto queda recibido ahora. El km, el combustible y las fotos se cargan después, con "Completar la inspección". Hasta entonces el contrato sigue abierto, no se factura nada y el auto no se puede entregar a otro cliente.', ok: 'Recibir' }))) return;
+      if (await run(() => POST(`/reservations/${r.id}/receive`), 'Auto recibido: falta la inspección')) reload();
+    },
     checkin: () => {
       openModal(
         `Devolución · ${r.code}`,
@@ -2633,7 +2646,8 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
             { name: 'pending_note', label: 'Dejar el contrato pendiente por (con saldo sin cobrar queda pendiente solo)', type: 'select', options: [['Daños por definir', 'Daños por definir'], ['Faltantes', 'Faltantes (accesorios, llaves, documentos)'], ['Saldo sin cobrar', 'Saldo sin cobrar']], full: true, when: () => (proOn() || strictOn()) && !choferesMode() },
           ],
           // Si el auxiliar de flota ya cargó el km y el combustible del auto al recibirlo, vienen puestos.
-          { in_at: localISO(new Date()), return_branch_id: r.return_branch_id, in_panapass: r.vehicle_panapass !== c.out_panapass ? (r.vehicle_panapass ?? '') : '', ...(r.vehicle_km > c.out_km ? { in_km: r.vehicle_km, in_fuel: r.vehicle_fuel } : { in_fuel: c.out_fuel }) },
+          // Recibido antes sin inspección: la devolución vale desde ese momento, no desde que se completa.
+          { in_at: c.received_at ? c.received_at.slice(0, 16) : localISO(new Date()), return_branch_id: r.return_branch_id, in_panapass: r.vehicle_panapass !== c.out_panapass ? (r.vehicle_panapass ?? '') : '', ...(r.vehicle_km > c.out_km ? { in_km: r.vehicle_km, in_fuel: r.vehicle_fuel } : { in_fuel: c.out_fuel }) },
           'Cerrar contrato',
         ),
         async (d, form) => {
@@ -3342,6 +3356,7 @@ const LOG_LABEL = {
   cargo: 'Multa o cargo',
   cargo_borrado: 'Cargo borrado',
   cargo_editado: 'Cargo corregido',
+  recibido_sin_inspeccion: 'Auto recibido, falta la inspección',
   garantia_descontada: 'Descuento de la garantía',
   pago_anulado: 'Movimiento anulado',
   lectura_km: 'Lectura de km',
@@ -3444,6 +3459,7 @@ async function uploadFiles(reservationId, stage, fileList) {
   let done = 0;
   for (const f of files) {
     toast(`Subiendo ${done + 1} de ${files.length}…`);
+    if (f.type.startsWith('video/') && f.size > MAX_VIDEO_MB * 1024 * 1024) throw new Error(`${f.name}: el video pesa más de ${MAX_VIDEO_MB} MB. Grabalo más corto (unos 20 segundos).`);
     const blob = await shrinkImage(f);
     const type = blob.type || f.type || 'application/octet-stream';
     const name = blob === f ? f.name : f.name.replace(/\.[^.]+$/, '') + '.jpg';
@@ -3487,7 +3503,7 @@ function filesCardHtml(r) {
                 .map(
                   (f) =>
                     `<button type="button" class="thumb" data-file="${f.id}" title="${esc(f.name)} · ${esc(f.created_at.slice(0, 16))}">${
-                      f.mime.startsWith('image/') ? `<img alt="${esc(f.name)}" data-thumb="${f.id}"/>` : '<span>PDF</span>'
+                      f.mime.startsWith('image/') ? `<img alt="${esc(f.name)}" data-thumb="${f.id}"/>` : `<span>${fileWord(f)}</span>`
                     }</button>`,
                 )
                 .join('')
@@ -3546,7 +3562,7 @@ function wireFiles(view, r, reload) {
       const url = await run(() => fileUrl(f.id));
       openModal(
         `${STAGE_LABEL[f.stage]} · ${f.name}`,
-        `${f.mime.startsWith('image/') ? `<img src="${url}" alt="${esc(f.name)}" style="width:100%;border-radius:8px"/>` : '<p>Documento PDF.</p>'}
+        `${f.mime.startsWith('image/') ? `<img src="${url}" alt="${esc(f.name)}" style="width:100%;border-radius:8px"/>` : f.mime.startsWith('video/') ? `<video src="${url}" controls playsinline style="width:100%;border-radius:8px"></video>` : '<p>Documento PDF.</p>'}
          <p class="muted">Subido el ${fmtDT(stampLocal(f.created_at))}${f.user_name ? ` por ${esc(f.user_name)}` : ''}.</p>
          <div class="actions"><a class="btn" href="${url}" target="_blank" rel="noopener">Abrir en otra pestaña</a>
          <button class="btn danger" type="button" id="file-del">Borrar</button></div>`,
@@ -4782,7 +4798,7 @@ on(
                 const group = (stage) => {
                   const list = files.filter((f) => f.stage === stage);
                   return `<h4 style="margin:8px 0 4px">${STAGE_LABEL[stage]} <small class="muted">(${list.length})</small></h4><div class="thumbs">${
-                    list.map((f) => `<a class="thumb" target="_blank" rel="noopener" title="${esc(f.name)}">${f.mime.startsWith('image/') ? `<img alt="${esc(f.name)}" data-thumb="${f.id}"/>` : `<span data-thumb="${f.id}">PDF</span>`}</a>`).join('') || '<span class="muted">Sin fotos.</span>'
+                    list.map((f) => `<a class="thumb" target="_blank" rel="noopener" title="${esc(f.name)}">${f.mime.startsWith('image/') ? `<img alt="${esc(f.name)}" data-thumb="${f.id}"/>` : `<span data-thumb="${f.id}">${fileWord(f)}</span>`}</a>`).join('') || '<span class="muted">Sin fotos.</span>'
                   }</div>`;
                 };
                 box.lastElementChild.outerHTML = `<div>${group('entrega')}${group('devolucion')}</div>`;
@@ -5608,6 +5624,8 @@ on(/^\/config$/, async (view) => {
       { name: 'driver_charges', label: 'Conductores adicionales: al quitar uno se quita también su cargo, y un administrador puede corregir los cargos de la reserva hasta el cierre del contrato', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'invoice_filters', label: 'Facturas del mes: filtro por estado (cerradas o pendientes de cierre) y orden por fecha o por número', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'sign_here', label: 'Botón "Firmar en esta pantalla" en la reserva: abre el contrato para que el cliente firme en la tablet o la computadora de la agencia, sin mandarle el link', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'quick_return', label: 'Botón "Recibir sin inspección": el auto se recibe sin km, combustible ni fotos, y la inspección se completa después; mientras tanto el contrato sigue abierto y el auto no se puede entregar', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'inspection_videos', label: 'Videos en la inspección: junto con las fotos de la entrega y la devolución se pueden subir videos cortos (hasta 40 MB cada uno y 4 por reserva)', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'date_typing', label: 'Fechas escritas a mano: en los formularios la fecha se puede tipear como DD/MM/AAAA, además de elegirla en el calendario', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'jurisdiction', label: 'Jurisdicción del contrato (tribunales de...)', full: true },
       { name: 'contract_terms_choferes', label: 'Contrato para choferes (un párrafo por cláusula; {periodo}, {precio_periodo}, {recargo_atraso}, {garante} y las demás se completan solas)', type: 'textarea', full: true, rows: 16, when: () => choferesMode() },

@@ -235,6 +235,8 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   router.post('/reservations/:id/assign', (req, res) => res.json(R.assignVehicle(db, req.params.id, req.body.vehicle_id, req.user.id)));
   router.post('/reservations/:id/checkout', strictOpen(), handover('entrega'), (req, res) => res.json(R.checkout(db, req.params.id, req.body, req.user.id)));
   router.post('/reservations/:id/checkin', strictClose, handover('devolucion'), (req, res) => res.json(R.checkin(db, req.params.id, req.body, req.user.id)));
+  // Ajuste quick_return: recibir el auto ahora y completar la inspección después.
+  router.post('/reservations/:id/receive', (req, res) => res.json(R.receive(db, req.params.id, req.user.id)));
   router.post('/reservations/:id/checkin-preview', (req, res) => res.json(R.checkinPreview(db, req.params.id, req.body || {})));
   router.post('/reservations/:id/close-contract', (req, res) => {
     if (proOn(db)) R.requireHandover(db, req.params.id, 'devolucion');
@@ -424,7 +426,8 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
         c.license_number AS customer_license,
         cat.code AS category_code, cat.name AS category_name, v.plate AS vehicle_plate, v.brand AS vehicle_brand, v.model AS vehicle_model,
         ${placeSql('deliver', 'pb')} AS pickup_branch_name, ${placeSql('return', 'rb')} AS return_branch_name,
-        (SELECT COALESCE(SUM(CASE WHEN p.kind = 'pago' THEN p.amount WHEN p.kind = 'devolucion' THEN -p.amount ELSE 0 END), 0) FROM payments p WHERE p.reservation_id = r.id) AS paid
+        (SELECT COALESCE(SUM(CASE WHEN p.kind = 'pago' THEN p.amount WHEN p.kind = 'devolucion' THEN -p.amount ELSE 0 END), 0) FROM payments p WHERE p.reservation_id = r.id) AS paid,
+        (SELECT k.received_at FROM contracts k WHERE k.reservation_id = r.id) AS received_at
       FROM reservations r JOIN customers c ON c.id = r.customer_id JOIN categories cat ON cat.id = r.category_id
       LEFT JOIN vehicles v ON v.id = r.vehicle_id LEFT JOIN branches pb ON pb.id = r.pickup_branch_id LEFT JOIN branches rb ON rb.id = r.return_branch_id`;
     const month = today.slice(0, 7);

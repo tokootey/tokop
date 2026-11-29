@@ -5,7 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const express = require('express');
 const { fail, nowLocal } = require('../util');
-const { zoned } = require('../db');
+const { zoned, getSettings } = require('../db');
 const { audit } = require('../auth');
 
 /** Tipos aceptados: fotos de celular (incluidas las HEIC de iPhone) y PDF. */
@@ -16,6 +16,10 @@ const TYPES = {
   'image/heic': 'heic',
   'image/heif': 'heif',
   'application/pdf': 'pdf',
+  // Videos de la inspección (ajuste inspection_videos): los graba el celular en MP4, MOV (iPhone) o WebM.
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+  'video/webm': 'webm',
 };
 const STAGES = ['entrega', 'devolucion', 'contrato', 'firmado', 'otro']; // firmado: foto del contrato firmado en papel
 
@@ -34,6 +38,11 @@ function looksLike(mime, b) {
       return ascii(4, 8) === 'ftyp';
     case 'application/pdf':
       return ascii(0, 5) === '%PDF-';
+    case 'video/mp4':
+    case 'video/quicktime':
+      return ascii(4, 8) === 'ftyp';
+    case 'video/webm':
+      return b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3;
     default:
       return false;
   }
@@ -41,14 +50,20 @@ function looksLike(mime, b) {
 // El panel achica las fotos antes de mandarlas (~250 KB); 1 MB deja margen. Los PDF de contratos van aparte.
 const MAX_PHOTO = 1024 * 1024;
 const MAX_PDF = 10 * 1024 * 1024;
+// Videos: pesan mucho y el disco es uno solo para todas las agencias. Tope por video, por reserva, y no se aceptan si queda poco lugar.
+const MAX_VIDEO = 40 * 1024 * 1024;
+const MAX_VIDEOS = 4;
+const MIN_FREE_FOR_VIDEO = 1024 * 1024 * 1024;
 
 /** Valida el archivo recibido (tipo declarado, que lo sea de verdad y tamaño) y devuelve su tipo. */
-function uploadedType(req) {
+function uploadedType(req, { video = false } = {}) {
   const mime = String(req.get('content-type') || '').split(';')[0].trim().toLowerCase();
-  if (!TYPES[mime]) fail(415, 'Formato no admitido: subí fotos (JPG, PNG, HEIC) o PDF');
+  // Los videos sólo entran por las fotos del alquiler (quien llama lo pide con `video`); en documentos del cliente y links públicos, no.
+  if (!TYPES[mime] || (mime.startsWith('video/') && !video)) fail(415, 'Formato no admitido: subí fotos (JPG, PNG, HEIC) o PDF');
   if (!Buffer.isBuffer(req.body) || !req.body.length) fail(400, 'El archivo está vacío');
-  if (!looksLike(mime, req.body)) fail(415, 'El archivo no es una foto o un PDF válido');
-  if (mime !== 'application/pdf' && req.body.length > MAX_PHOTO) {
+  if (!looksLike(mime, req.body)) fail(415, 'El archivo no es una foto, un PDF o un video válido');
+  if (mime === 'application/pdf' && req.body.length > MAX_PDF) fail(413, 'El archivo es demasiado grande (máximo 10 MB)'); // el mismo aviso que daba el tope general (app.js)
+  if (mime.startsWith('image/') && req.body.length > MAX_PHOTO) {
     fail(413, 'La foto pesa más de 1 MB. Subila desde el panel, que la achica sola.');
   }
   return mime;
@@ -70,7 +85,7 @@ function sendStored(res, abs, f) {
   if (!fs.existsSync(abs)) fail(404, 'El archivo ya no está en el servidor');
   res.set('Content-Type', f.mime);
   res.set('Cache-Control', 'private, no-store');
-  res.set('Content-Security-Policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox");
+  res.set('Content-Security-Policy', "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; sandbox");
   res.set('Content-Disposition', `inline; filename="${encodeURIComponent(f.name)}"`);
   res.sendFile(path.resolve(abs)); // la carpeta puede venir relativa (DB_FILE relativo)
 }
@@ -109,6 +124,16 @@ function saveReservationFile(db, uploadsDir, reservationId, { stage, name, mime,
   return db.prepare('SELECT id, stage, name, mime, size, created_at FROM reservation_files WHERE id = ?').get(id);
 }
 
+/** Ajuste inspection_videos: un video sólo entra si la agencia lo tiene prendido, la reserva no llegó al tope y queda lugar en el disco. */
+function videoAllowed(db, uploadsDir, reservationId) {
+  if (getSettings(db).inspection_videos !== '1') fail(415, 'Formato no admitido: subí fotos (JPG, PNG, HEIC) o PDF');
+  const { n } = db.prepare("SELECT COUNT(*) AS n FROM reservation_files WHERE reservation_id = ? AND mime LIKE 'video/%'").get(reservationId);
+  if (n >= MAX_VIDEOS) fail(409, `Esta reserva ya tiene ${MAX_VIDEOS} videos: borrá uno para subir otro`);
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  const disk = fs.statfsSync(uploadsDir);
+  if (disk.bavail * disk.bsize < MIN_FREE_FOR_VIDEO) fail(507, 'Queda poco lugar en el servidor para videos: avisale a Floty. Las fotos se pueden seguir subiendo.');
+}
+
 /**
  * Fotos y documentación de cada alquiler (estado del auto en la entrega y en la devolución).
  * El archivo se envía tal cual en el cuerpo del POST, con su Content-Type; los datos van en la URL.
@@ -119,10 +144,11 @@ function fileRoutes(db, uploadsDir) {
   const logAction = (reservationId, userId, action, detail) =>
     db.prepare('INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, ?, ?)').run(reservationId, userId || null, action, detail);
 
-  router.post('/reservations/:id/files', express.raw({ type: () => true, limit: MAX_PDF }), zoned(db), (req, res) => {
+  router.post('/reservations/:id/files', express.raw({ type: () => true, limit: MAX_VIDEO }), zoned(db), (req, res) => {
     const r = db.prepare('SELECT id FROM reservations WHERE id = ?').get(Number(req.params.id));
     if (!r) fail(404, 'Reserva inexistente');
-    const mime = uploadedType(req);
+    const mime = uploadedType(req, { video: true });
+    if (mime.startsWith('video/')) videoAllowed(db, uploadsDir, r.id);
     const stage = STAGES.includes(req.query.stage) ? req.query.stage : 'otro';
     const name = String(req.query.name || `foto.${TYPES[mime]}`).replace(/[\\/\r\n]/g, '_').slice(0, 120);
     res.status(201).json(saveReservationFile(db, uploadsDir, r.id, { stage, name, mime, body: req.body, userId: req.user.id }));

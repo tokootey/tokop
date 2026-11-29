@@ -606,6 +606,20 @@ function requireHandover(db, id, stage) {
   if (!n) fail(400, `Faltan las fotos del auto: subí al menos una de la ${stage === 'entrega' ? 'entrega' : 'devolución'}`);
 }
 
+/**
+ * Ajuste quick_return: el auto ya volvió, pero la inspección (km, combustible, fotos) se hace después.
+ * El contrato sigue abierto y el auto sigue ocupado, así no se entrega sin revisar; no se cobra ni se factura nada todavía.
+ */
+function receive(db, id, userId) {
+  const r = getReservation(db, id);
+  if (!r || getSettings(db).quick_return !== '1') fail(404, 'Reserva inexistente');
+  if (r.status !== 'en_curso' || !r.contract) fail(409, 'La reserva no tiene un contrato abierto');
+  if (r.contract.received_at) fail(409, 'El auto ya figura recibido: falta completar la inspección');
+  db.prepare('UPDATE contracts SET received_at = ? WHERE id = ?').run(nowLocal(), r.contract.id);
+  log(db, r.id, userId, 'recibido_sin_inspeccion');
+  return getReservation(db, r.id);
+}
+
 /** Los datos de una devolución, revisados: reserva con contrato abierto, km no menor al de salida y combustible entre 0 y 8. */
 function checkinInput(db, id, input) {
   const r = getReservation(db, id);
@@ -833,6 +847,7 @@ function publicView(r) {
 }
 
 module.exports = {
+  receive,
   extraCodes,
   extraFits,
   withYoungInsurance,
