@@ -266,6 +266,18 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     R.log(db, r.id, req.user.id, 'cargo_borrado', `#${req.params.charge}`);
     res.json(R.getReservation(db, r.id));
   });
+  // Ajuste driver_charges: corregir el importe o el detalle de un cargo, hasta que el contrato se cierra. Sólo administradores, como borrarlo.
+  router.put('/reservations/:id/charges/:charge', requireAdmin, (req, res) => {
+    const r = rentalOf(req.params.id);
+    if (getSettings(db).driver_charges !== '1') fail(404, 'Cargo inexistente');
+    if (r.contract && r.contract.closed_at) fail(409, 'El contrato ya está cerrado: los cargos no se cambian');
+    const amount = Number((req.body || {}).amount);
+    if (!(amount > 0)) fail(400, 'Importe inválido');
+    const c = db.prepare('UPDATE rental_charges SET amount = ?, description = ? WHERE id = ? AND reservation_id = ?').run(Math.round(amount * 100) / 100, String(req.body.description || '').trim().slice(0, 200) || null, Number(req.params.charge), r.id);
+    if (!c.changes) fail(404, 'Cargo inexistente');
+    R.log(db, r.id, req.user.id, 'cargo_editado', `#${req.params.charge}: ${amount}`);
+    res.json(R.getReservation(db, r.id));
+  });
   router.put('/reservations/:id/start', requireAdmin, (req, res) => {
     choferes.restart(db, req.params.id, (req.body || {}).start_at, req.user.id);
     res.json(R.getReservation(db, req.params.id));

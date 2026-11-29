@@ -478,6 +478,13 @@ function setParties(db, id, input, userId) {
   if (noDrive && !drivers.length) fail(400, 'Si el cliente no maneja, cargá al menos un conductor');
   db.prepare('UPDATE reservations SET holder = ?, drivers = ?, customer_no_drive = ?, updated_at = ? WHERE id = ?').run(holder && JSON.stringify(holder), drivers.length ? JSON.stringify(drivers) : null, noDrive, nowLocal(), r.id);
   log(db, r.id, userId, 'titular_conductores', `${holder ? `Titular: ${holder.full_name}. ` : ''}${drivers.length} conductor(es) adicional(es)`);
+  // Ajuste driver_charges: el conductor que se quita se lleva su cargo (el que se sumó al agregarlo, operations.js).
+  if (getSettings(db).driver_charges === '1') {
+    for (const d of r.drivers.filter((x) => !drivers.some((y) => y.full_name === x.full_name))) {
+      const gone = db.prepare('DELETE FROM rental_charges WHERE reservation_id = ? AND description = ?').run(r.id, `Conductor adicional: ${d.full_name}`);
+      if (gone.changes) log(db, r.id, userId, 'cargo_borrado', `Conductor adicional: ${d.full_name}`);
+    }
+  }
   return getReservation(db, r.id);
 }
 
