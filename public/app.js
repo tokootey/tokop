@@ -297,9 +297,45 @@ function field(f, value) {
     return `<label${cls}>${esc(f.label)}<select name="${f.name}"${req}>${f.required ? '' : '<option value=""></option>'}${opts}</select></label>`;
   }
   if (f.type === 'textarea') return `<label${cls}>${esc(f.label)}<textarea name="${f.name}"${req}${f.rows ? ` rows="${Number(f.rows)}"` : ''}>${esc(v)}</textarea></label>`;
+  // Ajuste date_typing: la fecha se escribe a mano (DD/MM/AAAA) o se elige con el calendario. El valor sigue en el campo de fecha de siempre, que queda oculto.
+  if (f.type === 'date' && settingOn('date_typing')) {
+    return `<label${cls}>${esc(f.label)}<span class="date-typed"><input type="text" inputmode="numeric" maxlength="10" placeholder="DD/MM/AAAA" autocomplete="off" data-date-text value="${dmyText(String(v))}"${req}/><button class="btn small" type="button" data-date-pick aria-label="Elegir en el calendario">${ICON.cal}</button><input name="${f.name}" type="date" value="${esc(v)}" tabindex="-1" aria-hidden="true"/></span></label>`;
+  }
   const step = f.type === 'number' ? ` step="${f.step || 'any'}"` : '';
   return `<label${cls}>${esc(f.label)}<input name="${f.name}" type="${f.type || 'text'}" value="${esc(v)}"${step}${req} ${f.attrs || ''}/></label>`;
 }
+/* Ajuste date_typing: el texto DD/MM/AAAA y el campo de fecha de al lado se mantienen iguales, se escriba o se elija en el calendario. */
+const dmyText = (iso) => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : '');
+/** "09121990" → "1990-12-09" si esa fecha existe (30/02 no) y es de 1900 en adelante; si no, ''. */
+function typedDate(digits) {
+  if (digits.length !== 8) return '';
+  const iso = `${digits.slice(4)}-${digits.slice(2, 4)}-${digits.slice(0, 2)}`;
+  const d = new Date(`${iso}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso && iso >= '1900-01-01' ? iso : '';
+}
+document.addEventListener('input', (e) => {
+  const t = e.target;
+  if (!t.matches || !t.matches('[data-date-text]')) return;
+  const digits = t.value.replace(/\D/g, '').slice(0, 8);
+  t.value = [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4)].filter(Boolean).join('/');
+  const real = t.parentElement.querySelector('input[type=date]');
+  const iso = typedDate(digits);
+  t.setCustomValidity(!digits || iso ? '' : 'Escribí la fecha completa como DD/MM/AAAA, por ejemplo 09/12/1990');
+  if (real.value === iso) return;
+  real.value = iso;
+  real.dispatchEvent(new Event('change', { bubbles: true })); // por si la pantalla recalcula algo con esa fecha
+});
+document.addEventListener('change', (e) => {
+  const t = e.target;
+  if (!e.isTrusted || t.type !== 'date' || !t.closest('.date-typed')) return;
+  const text = t.parentElement.querySelector('[data-date-text]');
+  text.value = dmyText(t.value);
+  text.setCustomValidity('');
+});
+document.addEventListener('click', (e) => {
+  const b = e.target.closest && e.target.closest('[data-date-pick]');
+  if (b) b.nextElementSibling.showPicker();
+});
 /* Fotos: cada elección se suma a las anteriores (con la cámara del celular sale una foto por vez) y se ven en miniatura. */
 const pickedFiles = new WeakMap();
 function setPhotos(input, files) {
@@ -596,6 +632,7 @@ const ICON = {
   road: svgIcon('M4 12h12M12 6l6 6-6 6M20 5v14'),
   wrench: svgIcon('M14.7 6.3a4 4 0 0 0 5 5l-8.4 8.4a2.1 2.1 0 0 1-3-3zM14.7 6.3L17 4'),
   calm: svgIcon('M12 3v2M12 19v2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M3 12h2M19 12h2M5.6 18.4L7 17M17 7l1.4-1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z'),
+  cal: svgIcon('M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM3 10h18M8 3v4M16 3v4'), // el mismo calendario del menú
   list: svgIcon('M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01'),
   plus: svgIcon('M12 5v14M5 12h14'),
   user: svgIcon('M20 21a8 8 0 0 0-16 0M12 13a4 4 0 1 0 0-8 4 4 0 0 0 0 8z'),
@@ -1833,7 +1870,9 @@ function signatureCardBase(r) {
   if (['cancelada', 'no_show'].includes(r.status)) return '';
   const s = r.signature;
   const open = ['pendiente', 'confirmada', 'en_curso'].includes(r.status);
-  const ask = open ? `<div class="actions no-print" style="margin-top:12px"><button class="btn" type="button" data-act="sign">${s && s.requested ? 'Volver a mandar el link de firma' : 'Pedir la firma del cliente'}</button></div>` : '';
+  // Ajuste sign_here: el cliente firma en la tablet o la computadora de la agencia, sin pasar por el link.
+  const here = settingOn('sign_here') ? '<button class="btn primary" type="button" data-act="signHere">Firmar en esta pantalla</button>' : '';
+  const ask = open ? `<div class="actions no-print" style="margin-top:12px">${here}<button class="btn" type="button" data-act="sign">${s && s.requested ? 'Volver a mandar el link de firma' : 'Pedir la firma del cliente'}</button></div>` : '';
   if (s && s.signed_at && !s.stale) {
     return `<div class="card"><h2>Firma del contrato</h2>
       <p><span class="badge b-confirmada">Firmado</span> por <b>${esc(s.name)}</b> · ${esc(s.doc)}</p>
@@ -2873,6 +2912,14 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       if (!s) return;
       const link = clientLink('firmar', s.token);
       openModal(`Firma del contrato · ${r.code}`, sendStep('Contrato para firmar', 'Le llega un link: lee el contrato y firma con el dedo. La firma aparece sola en la reserva.', r, contractMessage(r, link), link));
+    },
+    signHere: async () => {
+      // La pestaña se abre antes de pedir el link: si se abre después, el navegador la bloquea.
+      const tab = window.open('', '_blank');
+      const s = await run(() => POST(`/reservations/${r.id}/signature`, signTerms(r)));
+      if (!s) return tab && tab.close();
+      if (tab) tab.location = clientLink('firmar', s.token);
+      else location.href = clientLink('firmar', s.token);
     },
     express: async () => {
       const s = await run(() => POST(`/reservations/${r.id}/signature`, signTerms(r)));
@@ -5560,6 +5607,8 @@ on(/^\/config$/, async (view) => {
       { name: 'move_confirm', label: 'Confirmar antes de cambiar un auto de sucursal, mostrando la placa, de dónde sale y a dónde va', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'driver_charges', label: 'Conductores adicionales: al quitar uno se quita también su cargo, y un administrador puede corregir los cargos de la reserva hasta el cierre del contrato', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'invoice_filters', label: 'Facturas del mes: filtro por estado (cerradas o pendientes de cierre) y orden por fecha o por número', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'sign_here', label: 'Botón "Firmar en esta pantalla" en la reserva: abre el contrato para que el cliente firme en la tablet o la computadora de la agencia, sin mandarle el link', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'date_typing', label: 'Fechas escritas a mano: en los formularios la fecha se puede tipear como DD/MM/AAAA, además de elegirla en el calendario', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'jurisdiction', label: 'Jurisdicción del contrato (tribunales de...)', full: true },
       { name: 'contract_terms_choferes', label: 'Contrato para choferes (un párrafo por cláusula; {periodo}, {precio_periodo}, {recargo_atraso}, {garante} y las demás se completan solas)', type: 'textarea', full: true, rows: 16, when: () => choferesMode() },
       { name: 'contract_terms', label: 'Condiciones generales del contrato (un párrafo por cláusula, separadas por una línea en blanco)', type: 'textarea', full: true, rows: 16, when: () => !choferesMode() },

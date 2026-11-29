@@ -136,6 +136,11 @@ label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; colo
 input, select, textarea { font: inherit; font-weight: 400; color: var(--text); padding: 8px 11px; min-height: 38px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; width: 100%; }
 input:focus, select:focus, textarea:focus { outline: 3px solid #cfe0ff; outline-offset: 0; border-color: var(--primary); }
 textarea { min-height: 84px; resize: vertical; }
+/* Fecha escrita a mano (ajuste date_typing): el texto, el botón del calendario y el campo de fecha real, oculto. */
+.date-typed { display: flex; gap: 6px; align-items: center; position: relative; }
+.date-typed input[type=text] { flex: 1; min-width: 0; }
+.date-typed .btn { flex: none; min-height: 38px; }
+.date-typed input[type=date] { position: absolute; left: 0; bottom: 0; width: 1px; min-height: 0; height: 1px; padding: 0; border: 0; opacity: 0; pointer-events: none; }
 textarea.code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; min-height: 220px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
 .form-grid .full { grid-column: 1 / -1; }
