@@ -575,6 +575,8 @@ const DEFAULT_SETTINGS = {
   move_confirm: '0', // '1': antes de cambiar un auto de sucursal se confirma, con la placa, de dónde sale y a dónde va
   driver_charges: '0', // '1': al quitar un conductor adicional se quita su cargo, y un administrador edita los cargos hasta el cierre del contrato
   invoice_filters: '0', // '1': Facturas del mes con filtro por estado y orden por fecha o por número
+  date_typing: '0', // '1': en los formularios la fecha se puede escribir a mano (DD/MM/AAAA), además del calendario
+  sign_here: '0', // '1': botón "Firmar en esta pantalla" en la reserva (abre el contrato para firmar en el mismo equipo, sin mandar el link)
   pending_free: '0', // '1': una reserva sin confirmar no bloquea el auto; al confirmarse otra, las que se quedan sin auto se cancelan (availability.js)
   km_limit_max_days: '0', // el límite de km rige en alquileres de hasta estos días (0 = siempre)
   contract_terms_choferes: CONTRACT_TERMS_CHOFERES,
