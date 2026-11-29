@@ -572,6 +572,9 @@ const DEFAULT_SETTINGS = {
   hide_deductible: '0', // '1': la cobertura figura sólo con su nombre, sin la franquicia (pantalla, mensajes y contrato)
   hide_company_signature: '0', // '1': el contrato sale sin el lugar para la firma de la empresa
   strict_contract: '0', // '1': no se entrega ni se cierra un contrato si falta algo (delivery.js: requireOpen, requireClose)
+  move_confirm: '0', // '1': antes de cambiar un auto de sucursal se confirma, con la placa, de dónde sale y a dónde va
+  driver_charges: '0', // '1': al quitar un conductor adicional se quita su cargo, y un administrador edita los cargos hasta el cierre del contrato
+  invoice_filters: '0', // '1': Facturas del mes con filtro por estado y orden por fecha o por número
   pending_free: '0', // '1': una reserva sin confirmar no bloquea el auto; al confirmarse otra, las que se quedan sin auto se cancelan (availability.js)
   km_limit_max_days: '0', // el límite de km rige en alquileres de hasta estos días (0 = siempre)
   contract_terms_choferes: CONTRACT_TERMS_CHOFERES,

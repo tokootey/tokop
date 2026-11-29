@@ -106,6 +106,13 @@ const reserveNow = () => {
 };
 // Controles estrictos del contrato (los prende cada agencia en Configuración).
 const strictOn = () => String(state.settings.strict_contract) === '1';
+// Ajustes que cada agencia prende cuando quiere (Configuración): move_confirm, driver_charges, invoice_filters.
+const settingOn = (k) => String(state.settings[k]) === '1';
+/** Ajuste move_confirm: antes de mover un auto se pregunta, con la placa, de dónde sale y a dónde va. */
+function confirmMove(v, toId) {
+  const name = (id) => (state.branches.find((b) => b.id === Number(id)) || { name: 'sin sucursal' }).name;
+  return confirmModal({ title: `Mover ${v.plate}`, text: `Sale de ${name(v.branch_id)} y pasa a ${name(toId)}.`, ok: 'Mover' });
+}
 // Documentos a gusto de la agencia (Configuración): la cobertura sin su franquicia y el contrato sin la firma de la empresa.
 const deductibleText = (x) => (String(state.settings.hide_deductible) === '1' ? '' : ` · ${x.deductible ? `franquicia ${money(x.deductible)}` : 'sin franquicia'}`);
 // Páginas del cliente con la marca de la agencia (ajuste public_branding): el servidor manda `branded` y el logo.
@@ -1025,7 +1032,7 @@ async function auxFleet(view) {
   $$('[data-move]', view).forEach((sel) =>
     sel.addEventListener('change', async () => {
       // Funciones en prueba: se confirma antes de mover, por si fue un toque sin querer.
-      if (proOn() && !(await confirmModal({ title: `Mover ${of(sel).plate}`, text: `El auto pasa a ${sel.selectedOptions[0].text}.`, ok: 'Mover' }))) return route();
+      if (settingOn('move_confirm') ? !(await confirmMove(of(sel), sel.value)) : proOn() && !(await confirmModal({ title: `Mover ${of(sel).plate}`, text: `El auto pasa a ${sel.selectedOptions[0].text}.`, ok: 'Mover' }))) return route();
       await run(() => PUT(`/vehicles/${of(sel).id}`, { branch_id: Number(sel.value) }), 'Auto movido de sucursal');
       route();
     }),
@@ -1229,11 +1236,26 @@ function buildCashPdf(c, branchName) {
 /** Facturas del mes (ajuste invoice_naming): un renglón por contrato con el auto devuelto ese mes. */
 on(/^\/facturas$/, async (view) => {
   let month = ymd(new Date()).slice(0, 7);
+  // Ajuste invoice_filters: ver sólo las cerradas o las pendientes, y ordenar por fecha o por número de factura.
+  let only = '';
+  let sort = 'fecha';
   const load = async () => {
     const f = await GET(`/closed-contracts?month=${month}${branchQS('&')}`);
+    if (settingOn('invoice_filters')) {
+      const sum = (k) => Math.round(f.rows.reduce((a, x) => a + x[k], 0) * 100) / 100;
+      f.rows = f.rows.filter((x) => !only || (only === 'cerrada') === Boolean(x.closed_at));
+      if (sort === 'numero') f.rows.sort((a, b) => String(a.number).localeCompare(String(b.number), undefined, { numeric: true }));
+      Object.assign(f, { total: sum('total'), paid: sum('paid'), pending: sum('pending') });
+    }
+    const opts = (list, cur) => list.map(([v, t]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${t}</option>`).join('');
     view.innerHTML = `
       <div class="page-head"><h1>Facturas del mes</h1></div>
-      <div class="toolbar"><label>Mes<input type="month" id="inv-month" value="${month}" max="${ymd(new Date()).slice(0, 7)}"/></label></div>
+      <div class="toolbar"><label>Mes<input type="month" id="inv-month" value="${month}" max="${ymd(new Date()).slice(0, 7)}"/></label>${
+        settingOn('invoice_filters')
+          ? `<label>Estado<select id="inv-only">${opts([['', 'Todas'], ['cerrada', 'Cerradas'], ['pendiente', 'Pendientes de cierre']], only)}</select></label>
+             <label>Ordenar por<select id="inv-sort">${opts([['fecha', 'Fecha de devolución'], ['numero', 'Número de factura']], sort)}</select></label>`
+          : ''
+      }</div>
       <div class="chips"><span class="chip">Facturas: <b>${f.rows.length}</b></span><span class="chip on">Total: <b>${money(f.total)}</b></span><span class="chip">Cobrado: <b>${money(f.paid)}</b></span><span class="chip">Saldo: <b>${money(f.pending)}</b></span></div>
       ${
         f.rows.length
@@ -1247,13 +1269,15 @@ on(/^\/facturas$/, async (view) => {
                 <td class="right nowrap">${money(x.total)}</td><td class="right nowrap">${money(x.paid)}</td><td class="right nowrap">${x.pending > 0.005 ? `<b class="error">${money(x.pending)}</b>` : money(x.pending)}</td></tr>`,
             )
             .join('')}</tbody></table></div>`
-          : '<div class="card muted">No hay autos devueltos en ese mes.</div>'
+          : `<div class="card muted">${only ? 'No hay facturas en ese estado en el mes.' : 'No hay autos devueltos en ese mes.'}</div>`
       }
       <p class="muted">Entra cada contrato en el mes en que se devolvió el auto. El total incluye los cargos de la devolución y los cargos sueltos.</p>`;
     $('#inv-month').addEventListener('change', (e) => {
       month = e.target.value || month;
       run(load);
     });
+    $('#inv-only')?.addEventListener('change', (e) => ((only = e.target.value), run(load)));
+    $('#inv-sort')?.addEventListener('change', (e) => ((sort = e.target.value), run(load)));
   };
   await load();
 }, 'reservas');
@@ -2672,8 +2696,9 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       ]);
       openModal(`Titular y conductores · ${r.code}`, formHtml(fields, values), async (d) => {
         const part = (prefix) => Object.fromEntries(Object.entries(d).filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k.slice(prefix.length), v]));
-        await POST(`/reservations/${r.id}/parties`, { holder: part('h_'), drivers: [0, 1, 2, 3, 4].map((i) => part(`d${i}_`)), customer_no_drive: d.customer_no_drive });
-        toast('Titular y conductores guardados');
+        const saved = await POST(`/reservations/${r.id}/parties`, { holder: part('h_'), drivers: [0, 1, 2, 3, 4].map((i) => part(`d${i}_`)), customer_no_drive: d.customer_no_drive });
+        // Ajuste driver_charges: el conductor que se quitó se llevó su cargo.
+        toast((saved.charges || []).length < (r.charges || []).length ? 'Guardado: se quitó el cargo del conductor que sacaste' : 'Titular y conductores guardados');
         reload();
       });
     },
@@ -2989,6 +3014,17 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       openModal(`Firma de ${c.name} · ${r.code}`, sendStep('Link para el conductor', 'Lo firma desde su celular, con el dedo. Mandáselo a él o copiá el link.', r, text, link));
     }),
   );
+  // Ajuste driver_charges: corregir el importe o el detalle de un cargo antes de cerrar el contrato.
+  $$('[data-edit-charge]', view).forEach((b) =>
+    b.addEventListener('click', () => {
+      const c = r.charges.find((x) => x.id === Number(b.dataset.editCharge));
+      openModal(`Corregir cargo · ${r.code}`, formHtml([{ name: 'amount', label: 'Importe', type: 'number', required: true }, { name: 'description', label: 'Detalle', full: true }], c), async (d) => {
+        await PUT(`/reservations/${r.id}/charges/${c.id}`, d);
+        toast('Cargo corregido');
+        reload();
+      });
+    }),
+  );
   $$('[data-del-charge]', view).forEach((b) =>
     b.addEventListener('click', async () => {
       if (!(await confirmModal({ title: 'Borrar cargo', text: 'Se saca de lo que debe el chofer.', ok: 'Borrar', danger: true }))) return;
@@ -3258,6 +3294,7 @@ const LOG_LABEL = {
   renovado: 'Se renovó solo',
   cargo: 'Multa o cargo',
   cargo_borrado: 'Cargo borrado',
+  cargo_editado: 'Cargo corregido',
   garantia_descontada: 'Descuento de la garantía',
   pago_anulado: 'Movimiento anulado',
   lectura_km: 'Lectura de km',
@@ -3620,7 +3657,7 @@ function rentalCardHtml(r) {
             .map(
               (x) =>
                 `<tr><td>${fmtD(x.date)} · ${esc([kindLabel[x.kind] ?? x.kind, x.description].filter(Boolean).join(' '))}${x.reference ? ` <small class="muted">${esc(x.reference)}</small>` : ''}</td>
-                <td class="right nowrap">${money(x.amount)}${isAdmin() ? ` <button class="btn small danger no-print" type="button" data-del-charge="${x.id}" aria-label="Borrar cargo">×</button>` : ''}</td></tr>`,
+                <td class="right nowrap">${money(x.amount)}${isAdmin() && settingOn('driver_charges') && !(r.contract && r.contract.closed_at) ? ` <button class="btn small no-print" type="button" data-edit-charge="${x.id}">Corregir</button>` : ''}${isAdmin() ? ` <button class="btn small danger no-print" type="button" data-del-charge="${x.id}" aria-label="Borrar cargo">×</button>` : ''}</td></tr>`,
             )
             .join('')}</tbody></table>`
         : '<p class="muted">Sin multas ni cargos.</p>'
@@ -4785,6 +4822,7 @@ on(
           `Cambiar sucursal · ${v.plate}`,
           formHtml([{ name: 'branch_id', label: 'Sucursal', type: 'select', options: fleetBranchOptions, required: true }], v, 'Cambiar sucursal'),
           async (d) => {
+            if (settingOn('move_confirm') && Number(d.branch_id) !== v.branch_id && !(await confirmMove(v, d.branch_id))) return false;
             await PUT(`/vehicles/${v.id}`, { ...v, branch_id: Number(d.branch_id) });
             toast('Sucursal cambiada');
             load();
@@ -4792,6 +4830,7 @@ on(
         );
       } else if (e.target.closest('[data-edit]')) {
         openModal(`Editar · ${v.plate}`, formHtml(vehicleFields(v), v), async (d) => {
+          if (settingOn('move_confirm') && d.branch_id && Number(d.branch_id) !== v.branch_id && !(await confirmMove(v, d.branch_id))) return false;
           await PUT(`/vehicles/${v.id}`, d);
           toast('Guardado');
           load();
@@ -5517,6 +5556,10 @@ on(/^\/config$/, async (view) => {
       { name: 'hide_deductible', label: 'No mostrar la franquicia del seguro: la cobertura figura sólo con su nombre en la reserva, los mensajes al cliente y el contrato', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'hide_company_signature', label: 'Contrato sin el lugar para la firma de la empresa (firma sólo el cliente)', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'strict_contract', label: 'Controles estrictos del contrato: no se entrega el auto sin las fotos de la licencia y del documento, km, combustible, garantía y alquiler cobrados y la firma del cliente; y el contrato no se cierra mientras quede saldo sin cobrar', type: 'checkbox', full: true, when: () => !choferesMode() },
+      // Cambios nuevos que la agencia prende el día que quiere (por ahora, sólo agencias con funciones en prueba).
+      { name: 'move_confirm', label: 'Confirmar antes de cambiar un auto de sucursal, mostrando la placa, de dónde sale y a dónde va', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'driver_charges', label: 'Conductores adicionales: al quitar uno se quita también su cargo, y un administrador puede corregir los cargos de la reserva hasta el cierre del contrato', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'invoice_filters', label: 'Facturas del mes: filtro por estado (cerradas o pendientes de cierre) y orden por fecha o por número', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'jurisdiction', label: 'Jurisdicción del contrato (tribunales de...)', full: true },
       { name: 'contract_terms_choferes', label: 'Contrato para choferes (un párrafo por cláusula; {periodo}, {precio_periodo}, {recargo_atraso}, {garante} y las demás se completan solas)', type: 'textarea', full: true, rows: 16, when: () => choferesMode() },
       { name: 'contract_terms', label: 'Condiciones generales del contrato (un párrafo por cláusula, separadas por una línea en blanco)', type: 'textarea', full: true, rows: 16, when: () => !choferesMode() },
