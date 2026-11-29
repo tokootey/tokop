@@ -575,6 +575,8 @@ const DEFAULT_SETTINGS = {
   move_confirm: '0', // '1': antes de cambiar un auto de sucursal se confirma, con la placa, de dónde sale y a dónde va
   driver_charges: '0', // '1': al quitar un conductor adicional se quita su cargo, y un administrador edita los cargos hasta el cierre del contrato
   invoice_filters: '0', // '1': Facturas del mes con filtro por estado y orden por fecha o por número
+  quick_return: '0', // '1': botón "Recibir sin inspección": el auto vuelve y el km, el combustible y las fotos se cargan después; el contrato sigue abierto
+  inspection_videos: '0', // '1': en las fotos de la entrega y la devolución también se suben videos cortos (files.js: tope por video y por reserva)
   date_typing: '0', // '1': en los formularios la fecha se puede escribir a mano (DD/MM/AAAA), además del calendario
   sign_here: '0', // '1': botón "Firmar en esta pantalla" en la reserva (abre el contrato para firmar en el mismo equipo, sin mandar el link)
   pending_free: '0', // '1': una reserva sin confirmar no bloquea el auto; al confirmarse otra, las que se quedan sin auto se cancelan (availability.js)
@@ -712,6 +714,8 @@ function migrate(db) {
   if (!has('contracts', 'closed_at')) {
     db.exec('ALTER TABLE contracts ADD COLUMN closed_at TEXT; ALTER TABLE contracts ADD COLUMN pending_note TEXT; UPDATE contracts SET closed_at = in_at WHERE in_at IS NOT NULL');
   }
+  // Ajuste quick_return: cuándo volvió el auto, si la inspección quedó para después.
+  if (!has('contracts', 'received_at')) db.exec('ALTER TABLE contracts ADD COLUMN received_at TEXT');
   // Contrato: titular distinto del conductor (JSON) y conductores adicionales (JSON, hasta 5); lugar de trabajo y contacto alternativo del cliente.
   for (const col of ['holder', 'drivers']) if (!has('reservations', col)) db.exec(`ALTER TABLE reservations ADD COLUMN ${col} TEXT`);
   // Cliente bloqueado: con motivo cargado no se le toman reservas (vacío = no está bloqueado).
