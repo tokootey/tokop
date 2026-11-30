@@ -5,8 +5,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { start, at } = require('./etapa2-helper');
 const { setSetting } = require('../src/db');
+const R = require('../src/reservations');
 
-test('recibir sin inspección: el auto queda recibido, el contrato sigue abierto y el auto sigue ocupado', async () => {
+test('recibir sin inspección: el auto queda recibido y libre para otro contrato, y el suyo sigue abierto', async () => {
   const app = await start();
   try {
     const admin = await app.as('admin');
@@ -18,13 +19,27 @@ test('recibir sin inspección: el auto queda recibido, el contrato sigue abierto
     const got = (await admin('POST', `${url}/receive`)).data;
     assert.ok(got.contract.received_at, 'queda la fecha de recepción');
     assert.deepEqual([got.status, got.contract.in_at, got.contract.closed_at], ['en_curso', null, null], 'ni devuelto ni cerrado');
-    assert.equal(app.db.prepare('SELECT status FROM vehicles WHERE id = ?').get(r.vehicle_id).status, 'alquilado', 'no se puede entregar a otro');
+    const car = () => ({ ...app.db.prepare('SELECT status, km FROM vehicles WHERE id = ?').get(r.vehicle_id) });
+    assert.equal(car().status, 'disponible', 'queda libre');
     assert.equal((await admin('POST', `${url}/receive`)).status, 409, 'dos veces, no');
     // Hoy lo sigue mostrando entre los que vuelven, con la fecha en que se recibió.
     const hoy = (await admin('GET', '/api/dashboard')).data;
     assert.ok([...hoy.returns_today, ...hoy.overdue].find((x) => x.id === r.id).received_at);
     // Una reserva sin entregar no se recibe.
-    assert.equal((await admin('POST', `/api/reservations/${app.reserve({ vehicle_id: 2 }).id}/receive`)).status, 409);
+    const idle = app.reserve({ vehicle_id: 2 });
+    assert.equal((await admin('POST', `/api/reservations/${idle.id}/receive`)).status, 409);
+    // Sale enseguida con otro cliente, aunque las fechas se pisen con las del contrato anterior.
+    const next = app.rent({ return_at: at(2, 8) });
+    assert.deepEqual([next.status, car().status], ['en_curso', 'alquilado']);
+    // La inspección tardía cierra la devolución anterior sin tocar el auto, que ya está en la calle.
+    assert.throws(() => R.checkin(app.db, r.id, { in_km: 1100, in_fuel: 8, send_to_maintenance: true }, 1), /otro contrato/);
+    assert.equal(R.checkin(app.db, r.id, { in_km: 1100, in_fuel: 8 }, 1).status, 'finalizada');
+    assert.deepEqual(car(), { status: 'alquilado', km: 1000 });
+    // Si no volvió a salir, la inspección deja el km en el auto como siempre.
+    const b = R.checkout(app.db, idle.id, { out_at: at(0, 9) }, 1);
+    await admin('POST', `/api/reservations/${b.id}/receive`);
+    R.checkin(app.db, b.id, { in_km: 2300, in_fuel: 8 }, 1);
+    assert.deepEqual({ ...app.db.prepare('SELECT status, km FROM vehicles WHERE id = 2').get() }, { status: 'disponible', km: 2300 });
   } finally {
     app.close();
   }

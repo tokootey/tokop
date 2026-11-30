@@ -4,6 +4,7 @@ const express = require('express');
 const { requireAdmin, audit } = require('../auth');
 const { fail, pick, normDate, nowLocal, fmtLocal, compactDoc, docSql } = require('../util');
 const { removeCustomerDocuments } = require('./files');
+const { notReceived } = require('../availability');
 const { getSetting, phoneHint, proOn } = require('../db');
 
 /**
@@ -224,7 +225,7 @@ function catalogRoutes(db, { uploadsDir } = {}) {
     if (!['POST', 'PUT'].includes(req.method) || status === undefined) return next();
     const id = Number((req.path.match(/^\/(\d+)$/) || [])[1]) || null;
     const current = id ? (db.prepare('SELECT status FROM vehicles WHERE id = ?').get(id) || {}).status : null;
-    const rented = id && db.prepare("SELECT 1 FROM reservations WHERE vehicle_id = ? AND status = 'en_curso'").get(id);
+    const rented = id && db.prepare(`SELECT 1 FROM reservations WHERE vehicle_id = ? AND status = 'en_curso' AND ${notReceived()}`).get(id);
     if (status === 'alquilado' && current !== 'alquilado') fail(409, 'Un auto pasa a "Alquilado" solo al entregarlo desde una reserva');
     if (rented && status !== 'alquilado') fail(409, 'Este auto lo tiene un cliente: vuelve a "Disponible" al registrar la devolución');
     next();

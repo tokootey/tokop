@@ -17,6 +17,9 @@ const blocking = (db) => (pendingFree(db) ? BLOCKING.filter((s) => s !== 'pendie
 
 const inList = (arr) => arr.map((s) => `'${s}'`).join(',');
 
+/** Un auto ya recibido (ajuste quick_return) no ocupa lugar, aunque a su contrato le falte la inspección. `r`: alias de la tabla reservations. */
+const notReceived = (r = 'reservations') => `NOT EXISTS (SELECT 1 FROM contracts k WHERE k.reservation_id = ${r}.id AND k.received_at IS NOT NULL)`;
+
 /**
  * Rango que hay que mirar para respetar el intervalo entre un alquiler y el siguiente (lavado, revisión):
  * se estira para los dos lados, así no se pega ni al alquiler anterior ni al siguiente.
@@ -40,7 +43,7 @@ function availableVehicles(db, { category_id, pickup_at, return_at, exclude_rese
          AND v.id NOT IN (
            SELECT vehicle_id FROM reservations
            WHERE vehicle_id IS NOT NULL AND status IN (${inList(blocking(db))})
-             AND pickup_at < ? AND return_at > ? AND id <> ?
+             AND pickup_at < ? AND return_at > ? AND id <> ? AND ${notReceived()}
          )
        ORDER BY v.plate`,
     )
@@ -56,7 +59,7 @@ function isVehicleFree(db, { vehicle_id, pickup_at, return_at, exclude_reservati
   const clash = db
     .prepare(
       `SELECT 1 FROM reservations WHERE vehicle_id = ? AND status IN (${inList(blocking(db))})
-       AND pickup_at < ? AND return_at > ? AND id NOT IN (${skip.map(() => '?').join(',')}) LIMIT 1`,
+       AND pickup_at < ? AND return_at > ? AND id NOT IN (${skip.map(() => '?').join(',')}) AND ${notReceived()} LIMIT 1`,
     )
     .get(vehicle_id, to, from, ...skip);
   return !clash;
@@ -73,11 +76,11 @@ function categoryAvailability(db, { pickup_at, return_at, exclude_reservation_id
       `SELECT c.*,
         (SELECT COUNT(*) FROM vehicles v WHERE v.category_id = c.id AND v.status NOT IN (${inList(OUT_OF_FLEET)})) AS fleet,
         (SELECT COUNT(*) FROM reservations r WHERE r.category_id = c.id AND r.status IN (${inList(blocking(db))})
-           AND r.pickup_at < ? AND r.return_at > ? AND r.id <> ?) AS booked
+           AND r.pickup_at < ? AND r.return_at > ? AND r.id <> ? AND ${notReceived('r')}) AS booked
        FROM categories c WHERE c.active = 1 ORDER BY c.daily_rate`,
     )
     .all(to, from, exclude_reservation_id)
     .map((c) => ({ ...c, available: Math.max(0, c.fleet - c.booked) }));
 }
 
-module.exports = { BLOCKING, pendingFree, OUT_OF_FLEET, paddedRange, availableVehicles, isVehicleFree, categoryAvailability };
+module.exports = { BLOCKING, notReceived, pendingFree, OUT_OF_FLEET, paddedRange, availableVehicles, isVehicleFree, categoryAvailability };
