@@ -2323,7 +2323,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       ${r.external_id ? `<small class="muted">Id en cotizador: ${esc(r.external_id)}</small>` : ''}</div>
       <div class="actions no-print">${actions.join('')}</div>
     </div>
-    ${r.status === 'en_curso' && received ? `<div class="notice warn no-print"><b>Auto recibido el ${fmtDT(received)}: falta la inspección.</b> El contrato sigue abierto y el auto no se puede entregar a otro cliente hasta cargar el km, el combustible y las fotos con "Completar la inspección".</div>` : ''}
+    ${r.status === 'en_curso' && received ? `<div class="notice warn no-print"><b>Auto recibido el ${fmtDT(received)}: falta la inspección.</b> El auto ya quedó libre para otro contrato. Este sigue abierto hasta cargar el km, el combustible y las fotos con "Completar la inspección".</div>` : ''}
     <div class="detail">
       <div class="col">
       <div class="card">
@@ -2625,7 +2625,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       });
     },
     receive: async () => {
-      if (!(await confirmModal({ title: `Recibir sin inspección · ${r.code}`, text: 'El auto queda recibido ahora. El km, el combustible y las fotos se cargan después, con "Completar la inspección". Hasta entonces el contrato sigue abierto, no se factura nada y el auto no se puede entregar a otro cliente.', ok: 'Recibir' }))) return;
+      if (!(await confirmModal({ title: `Recibir sin inspección · ${r.code}`, text: 'El auto queda recibido ahora y libre para entregarlo en otro contrato. El km, el combustible y las fotos se cargan después, con "Completar la inspección". Hasta entonces este contrato sigue abierto y no se factura nada.', ok: 'Recibir' }))) return;
       if (await run(() => POST(`/reservations/${r.id}/receive`), 'Auto recibido: falta la inspección')) reload();
     },
     checkin: () => {
@@ -5624,7 +5624,7 @@ on(/^\/config$/, async (view) => {
       { name: 'driver_charges', label: 'Conductores adicionales: al quitar uno se quita también su cargo, y un administrador puede corregir los cargos de la reserva hasta el cierre del contrato', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'invoice_filters', label: 'Facturas del mes: filtro por estado (cerradas o pendientes de cierre) y orden por fecha o por número', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'sign_here', label: 'Botón "Firmar en esta pantalla" en la reserva: abre el contrato para que el cliente firme en la tablet o la computadora de la agencia, sin mandarle el link', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
-      { name: 'quick_return', label: 'Botón "Recibir sin inspección": el auto se recibe sin km, combustible ni fotos, y la inspección se completa después; mientras tanto el contrato sigue abierto y el auto no se puede entregar', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'quick_return', label: 'Botón "Recibir sin inspección": el auto se recibe sin km, combustible ni fotos, y la inspección se completa después; el auto queda libre para otro contrato y el anterior sigue abierto', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'inspection_videos', label: 'Videos en la inspección: junto con las fotos de la entrega y la devolución se pueden subir videos cortos (hasta 40 MB cada uno y 4 por reserva)', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'date_typing', label: 'Fechas escritas a mano: en los formularios la fecha se puede tipear como DD/MM/AAAA, además de elegirla en el calendario', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'jurisdiction', label: 'Jurisdicción del contrato (tribunales de...)', full: true },

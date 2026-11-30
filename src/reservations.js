@@ -1,7 +1,7 @@
 'use strict';
 
 const { computeQuote, computeReturnCharges, youngRules } = require('./pricing');
-const { categoryAvailability, isVehicleFree, paddedRange, pendingFree } = require('./availability');
+const { categoryAvailability, isVehicleFree, notReceived, paddedRange, pendingFree } = require('./availability');
 const { emit } = require('./webhooks');
 const { getSettings, proOn } = require('./db');
 const { refundFor } = require('./refunds');
@@ -424,7 +424,7 @@ function moveOptions(db, id) {
     .all(r.category_id, r.vehicle_id || 0);
   const [from, to] = paddedRange(db, r.pickup_at, r.return_at);
   const hits = db.prepare(
-    `SELECT id FROM reservations WHERE vehicle_id = ? AND status IN ('pendiente', 'confirmada', 'en_curso') AND pickup_at < ? AND return_at > ? AND id <> ?`,
+    `SELECT id FROM reservations WHERE vehicle_id = ? AND status IN ('pendiente', 'confirmada', 'en_curso') AND pickup_at < ? AND return_at > ? AND id <> ? AND ${notReceived()}`,
   );
   const free = [];
   const swaps = [];
@@ -607,15 +607,18 @@ function requireHandover(db, id, stage) {
 }
 
 /**
- * Ajuste quick_return: el auto ya volvió, pero la inspección (km, combustible, fotos) se hace después.
- * El contrato sigue abierto y el auto sigue ocupado, así no se entrega sin revisar; no se cobra ni se factura nada todavía.
+ * Ajuste quick_return: el auto ya volvió y queda disponible, pero la inspección (km, combustible, fotos) se hace después.
+ * El contrato sigue abierto; no se cobra ni se factura nada todavía.
  */
 function receive(db, id, userId) {
   const r = getReservation(db, id);
   if (!r || getSettings(db).quick_return !== '1') fail(404, 'Reserva inexistente');
   if (r.status !== 'en_curso' || !r.contract) fail(409, 'La reserva no tiene un contrato abierto');
   if (r.contract.received_at) fail(409, 'El auto ya figura recibido: falta completar la inspección');
-  db.prepare('UPDATE contracts SET received_at = ? WHERE id = ?').run(nowLocal(), r.contract.id);
+  tx(db, () => {
+    db.prepare('UPDATE contracts SET received_at = ? WHERE id = ?').run(nowLocal(), r.contract.id);
+    db.prepare("UPDATE vehicles SET status = 'disponible' WHERE id = ? AND status = 'alquilado'").run(r.vehicle_id);
+  });
   log(db, r.id, userId, 'recibido_sin_inspeccion');
   return getReservation(db, r.id);
 }
@@ -663,10 +666,15 @@ function checkin(db, id, input, userId) {
       `UPDATE contracts SET in_at=?, in_km=?, in_fuel=?, in_panapass=?, in_notes=?, in_user=?, damages=?, charges=?, final_total=? WHERE id=?`,
     ).run(inAt, inKm, inFuel, inPanapass, input.in_notes || null, userId || null, JSON.stringify(damages), JSON.stringify(charges), finalTotal, r.contract.id);
     db.prepare("UPDATE reservations SET status = 'finalizada', return_branch_id = ?, updated_at = ? WHERE id = ?").run(returnBranch, nowLocal(), r.id);
-    const nextStatus = input.send_to_maintenance ? 'mantenimiento' : 'disponible';
-    // Devuelto en un punto de entrega (aeropuerto): el auto no queda ahí, sigue en su sucursal.
-    const stays = (db.prepare('SELECT pickup_only FROM branches WHERE id = ?').get(returnBranch) || {}).pickup_only ? null : returnBranch;
-    db.prepare('UPDATE vehicles SET status = ?, km = ?, fuel = ?, branch_id = COALESCE(?, branch_id), panapass = COALESCE(?, panapass) WHERE id = ?').run(nextStatus, inKm, inFuel, stays, inPanapass, r.vehicle_id);
+    // Recibido sin inspección y ya entregado a otro cliente: la inspección tardía no pisa el km ni el estado del auto.
+    const outAgain = Boolean(r.contract.received_at) && db.prepare('SELECT status FROM vehicles WHERE id = ?').get(r.vehicle_id).status === 'alquilado';
+    if (outAgain && input.send_to_maintenance) fail(409, 'El auto ya salió con otro contrato: no se puede mandar al taller desde acá');
+    if (!outAgain) {
+      const nextStatus = input.send_to_maintenance ? 'mantenimiento' : 'disponible';
+      // Devuelto en un punto de entrega (aeropuerto): el auto no queda ahí, sigue en su sucursal.
+      const stays = (db.prepare('SELECT pickup_only FROM branches WHERE id = ?').get(returnBranch) || {}).pickup_only ? null : returnBranch;
+      db.prepare('UPDATE vehicles SET status = ?, km = ?, fuel = ?, branch_id = COALESCE(?, branch_id), panapass = COALESCE(?, panapass) WHERE id = ?').run(nextStatus, inKm, inFuel, stays, inPanapass, r.vehicle_id);
+    }
     if (input.send_to_maintenance) {
       db.prepare("INSERT INTO maintenance (vehicle_id, kind, description, start_date, km, status) VALUES (?, 'reparacion', ?, ?, ?, 'abierto')").run(
         r.vehicle_id,
