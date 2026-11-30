@@ -12,6 +12,9 @@ const R = require('./reservations');
  */
 const OPEN = ['pendiente', 'confirmada', 'en_curso'];
 const newToken = () => crypto.randomBytes(18).toString('base64url');
+// Cerrado el alquiler, los links del cliente (contrato y fotos) sirven 30 días más: después no muestran sus datos.
+const LINK_DAYS = 30;
+const expired = (r) => Boolean(r) && !OPEN.includes(r.status) && Date.now() - new Date(r.return_at) > LINK_DAYS * 86400000;
 const rowOf = (db, id) => db.prepare('SELECT * FROM delivery_links WHERE reservation_id = ?').get(id);
 
 /**
@@ -181,7 +184,7 @@ function driverContract(db, token) {
   const row = rowOf(db, drv.reservation_id);
   const r = R.getReservation(db, drv.reservation_id);
   const still = r && (r.drivers || []).some((d) => driverKey(d.full_name, d.doc_number) === driverKey(drv.driver_name, drv.driver_doc));
-  if (!row || !row.snapshot || !still) fail(404, 'Este link ya no está disponible');
+  if (!row || !row.snapshot || !still || expired(r)) fail(404, 'Este link ya no está disponible');
   const snap = JSON.parse(row.snapshot);
   return { drv, row, r, snap, stale: changed(snap, r) };
 }
@@ -319,6 +322,7 @@ function publicContract(db, token) {
   if (!row || !row.snapshot) fail(404, 'Este link ya no está disponible');
   const snap = JSON.parse(row.snapshot);
   const r = R.getReservation(db, row.reservation_id);
+  if (expired(r)) fail(404, 'Este link ya no está disponible');
   const stale = changed(snap, r);
   return { row, r, snap, stale };
 }
@@ -438,7 +442,8 @@ function sign(db, token, body, { ip, userAgent }) {
 function deliveryPhotos(db, token) {
   const row = token && db.prepare('SELECT reservation_id, left_place, snapshot, signed_at FROM delivery_links WHERE photos_token = ?').get(String(token));
   if (!row) fail(404, 'Este link ya no está disponible');
-  const r = db.prepare('SELECT code FROM reservations WHERE id = ?').get(row.reservation_id);
+  const r = db.prepare('SELECT code, status, return_at FROM reservations WHERE id = ?').get(row.reservation_id);
+  if (expired(r)) fail(404, 'Este link ya no está disponible');
   const hidden = row.snapshot && !row.signed_at; // firma pedida y todavía sin firmar: el lugar queda oculto
   return { code: r.code, files: photoFiles(db, row.reservation_id), left_place: hidden ? null : row.left_place, condition: conditionOf(db, row.reservation_id) };
 }

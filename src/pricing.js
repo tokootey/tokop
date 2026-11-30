@@ -186,7 +186,7 @@ function computeQuote(db, input) {
   for (const item of input.extras || []) {
     const extra = db.prepare('SELECT * FROM extras WHERE id = ?').get(item.extra_id);
     if (!extra) fail(400, `Adicional inexistente (${item.extra_id})`);
-    const qty = Math.max(1, Number(item.quantity) || 1);
+    const qty = Math.min(99, Math.max(1, Math.floor(Number(item.quantity)) || 1)); // entero de 1 a 99: una cantidad rara no infla el total
     // Precio propio del alquiler de 1 solo día (ej.: full cover a 60 en vez del valor por día); 0 = el mismo
     const perDay = days === 1 && extra.one_day_price > 0 ? extra.one_day_price : extra.price;
     let amount = extra.charge_type === 'fijo' ? extra.price * qty : perDay * days * qty;
