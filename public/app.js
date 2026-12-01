@@ -1963,6 +1963,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       <section>
         <h2>¿Quién lo alquila?</h2>
         <div style="display:flex;flex-direction:column;gap:8px">
+          ${settingOn('customer_search') ? '<label class="qr-field">Buscar cliente existente<input type="search" id="qr-find" autocomplete="off" placeholder="Nombre, documento o WhatsApp" aria-controls="qr-found"></label><div class="cars" id="qr-found" role="status"></div>' : ''}
           <label class="qr-field">Documento (${state.settings.country === 'AR' ? 'DNI, pasaporte o CUIT' : 'cédula, pasaporte o RUC'})${proOn() ? ' <span class="req">*</span>' : ''}<input name="doc" autocomplete="off" maxlength="40" aria-describedby="err-doc qr-known"></label>
           <p class="field-error hidden" data-err="doc" id="err-doc"></p>
           <p class="muted hidden" id="qr-known" role="status"></p>
@@ -2072,24 +2073,63 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
   let known = null;
   let knownKey = '';
   let looking = Promise.resolve();
+  const setKnown = (c) => {
+    // Al cambiar el documento por el de otro, no quedan el nombre y el WhatsApp del cliente anterior.
+    if (known && !c) form.name.value = form.phone.value = '';
+    known = c;
+    $('#qr-known', form).textContent = c ? `✔ Ya es cliente: ${c.full_name}` : '';
+    $('#qr-known', form).classList.toggle('hidden', !c);
+    form.name.readOnly = Boolean(c);
+    if (!c) return;
+    form.name.value = c.full_name;
+    form.phone.value = c.phone || form.phone.value;
+    showErr('name');
+  };
   const lookup = () => {
     const key = docKey(form.doc.value);
     if (key === knownKey) return looking;
     knownKey = key;
     return (looking = customerByDoc(form.doc.value).then((c) => {
       if (key !== knownKey) return; // ya se escribió otro documento
-      // Al cambiar el documento por el de otro, no quedan el nombre y el WhatsApp del cliente anterior.
-      if (known && !c) form.name.value = form.phone.value = '';
-      known = c;
-      $('#qr-known', form).textContent = c ? `✔ Ya es cliente: ${c.full_name}` : '';
-      $('#qr-known', form).classList.toggle('hidden', !c);
-      form.name.readOnly = Boolean(c);
-      if (!c) return;
-      form.name.value = c.full_name;
-      form.phone.value = c.phone || form.phone.value;
-      showErr('name');
+      // Elegido en el buscador y sin documento cargado: el que se escribe ahora es el suyo, salvo que sea de otro cliente.
+      if (!c && key && known && !known.doc_number) return;
+      setKnown(c);
     }));
   };
+  // Ajuste customer_search: buscar al cliente ya cargado por nombre, documento o WhatsApp, sin pasar por "Más opciones".
+  const find = $('#qr-find', form);
+  if (find) {
+    const box = $('#qr-found', form);
+    let rows = [];
+    let t;
+    find.addEventListener('input', () => {
+      clearTimeout(t);
+      const q = find.value.trim();
+      if (q.length < 2) return (box.innerHTML = '');
+      t = setTimeout(async () => {
+        const got = (await GET(`/customers?q=${encodeURIComponent(q)}`).catch(() => [])).slice(0, 8);
+        if (q !== find.value.trim()) return; // ya se escribió otra cosa
+        rows = got;
+        box.innerHTML = rows.length
+          ? rows.map((c) => `<button type="button" class="car" data-pick="${c.id}"><span><b>${esc(c.full_name)}</b><small>${esc([c.doc_number, c.phone].filter(Boolean).join(' · '))}</small></span></button>`).join('')
+          : '<p class="muted">No está cargado. Completá sus datos acá abajo.</p>';
+      }, 250);
+    });
+    find.addEventListener('keydown', (e) => e.key === 'Enter' && e.preventDefault());
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pick]');
+      const c = b && rows.find((x) => x.id === Number(b.dataset.pick));
+      if (!c) return;
+      form.doc.value = c.doc_number || '';
+      form.phone.value = c.phone || '';
+      knownKey = docKey(form.doc.value);
+      looking = Promise.resolve();
+      setKnown(c);
+      showErr('doc');
+      showErr('phone');
+      find.value = box.innerHTML = '';
+    });
+  }
   form.addEventListener('input', (e) => ['discount', 'agreed'].includes(e.target.name) && summary());
   form.addEventListener('change', (e) => {
     if (e.target.name === 'insurance' || e.target.dataset.rec) return summary();
@@ -2141,14 +2181,14 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
     // Sin documento, si ya existe un cliente con ese WhatsApp se usa ese (así no se duplica).
     const digits = phone.replace(/\D/g, '');
     let customer = known;
-    if (!docKey(doc) && digits.length >= 6) {
+    if (!customer && !docKey(doc) && digits.length >= 6) {
       const found = await GET(`/customers?q=${encodeURIComponent(digits.slice(-6))}`).catch(() => []);
       customer = found.find((x) => String(x.phone || '').replace(/\D/g, '') === digits) || null;
     }
     const r = await run(async () => {
       if (!customer) customer = await POST('/customers', { full_name: name, phone, doc_number: doc || undefined });
       // El WhatsApp es un dato de contacto: si cambió, se actualiza en el cliente de siempre.
-      else if (known && phone && phone !== (known.phone || '')) await PUT(`/customers/${known.id}`, { phone });
+      else if (known && ((phone && phone !== (known.phone || '')) || (doc && !known.doc_number))) await PUT(`/customers/${known.id}`, { ...(phone ? { phone } : {}), ...(known.doc_number ? {} : { doc_number: doc }) });
       // Sucursal: la elegida como lugar de entrega; con hotel, de la que sale el auto (o la única).
       const branch = sel.hotel ? (form.branch ? Number(form.branch.value) : branches[0] && branches[0].id) : Number(form.place.value);
       return POST('/reservations', {
@@ -5625,6 +5665,7 @@ on(/^\/config$/, async (view) => {
       { name: 'invoice_filters', label: 'Facturas del mes: filtro por estado (cerradas o pendientes de cierre) y orden por fecha o por número', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'sign_here', label: 'Botón "Firmar en esta pantalla" en la reserva: abre el contrato para que el cliente firme en la tablet o la computadora de la agencia, sin mandarle el link', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'quick_return', label: 'Botón "Recibir sin inspección": el auto se recibe sin km, combustible ni fotos, y la inspección se completa después; el auto queda libre para otro contrato y el anterior sigue abierto', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'customer_search', label: 'Buscador de clientes en la reserva nueva: se busca al cliente ya cargado por nombre, documento o WhatsApp y se completan sus datos', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'inspection_videos', label: 'Videos en la inspección: junto con las fotos de la entrega y la devolución se pueden subir videos cortos (hasta 40 MB cada uno y 4 por reserva)', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'date_typing', label: 'Fechas escritas a mano: en los formularios la fecha se puede tipear como DD/MM/AAAA, además de elegirla en el calendario', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'jurisdiction', label: 'Jurisdicción del contrato (tribunales de...)', full: true },
