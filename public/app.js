@@ -6842,7 +6842,7 @@ async function bookingPage() {
     `<label class="qr-field">${label}<select name="${name}">${cfg.branches.map((b) => `<option value="${esc(b.code)}">${esc(b.name)}</option>`).join('')}${name === 'branch' && cfg.hotel ? `<option value="__hotel">${L('Hotel (te lo llevamos)', 'Hotel (we bring it to you)')}</option>` : ''}</select></label>`;
   const extraPrice = (x) => `${money(x.price)}${x.charge_type === 'fijo' ? '' : ` ${L('por día', 'per day')}`}`;
   const page = publicPage(`
-    <header class="pub-head quoter-head"><h1>${esc(cfg.company)}</h1><p>${esc(cfg.welcome)}</p></header>
+    <header class="pub-head quoter-head"><h1>${pubLogo(cfg) || esc(cfg.company)}</h1><p>${esc(cfg.welcome)}</p></header>
     <form class="qr quoter" id="bk" novalidate>
       <section class="quoter-step">
         <h2><span>1</span>${L('¿Cuándo y dónde?', 'When and where?')}</h2>
