@@ -405,6 +405,13 @@ test('cotizador: los adicionales y el lugar de devolución cambian el precio y l
     assert.equal(r.total, withGps.total, 'el cliente paga lo que vio');
     assert.equal(r.extras[0].name, 'GPS');
     assert.equal(r.return_branch_name, 'Oficina Ciudad de Panamá');
+    // Con "confirma por WhatsApp" activado, al cliente no se le pide la tarjeta.
+    assert.equal(cfg.confirm_wa, false);
+    setSetting(db, 'chat_confirm_wa', '1');
+    assert.equal((await (await fetch(`${base}/config`)).json()).confirm_wa, true);
+    const byWa = await post('/book', { ...search, return_branch: 'PAC', category: 'EJS', name: 'Beto Ruiz', phone: '+507 6123 4568' });
+    assert.equal(byWa.status, 201);
+    assert.equal(byWa.data.card_url, undefined);
   } finally {
     server.close();
     db.close();

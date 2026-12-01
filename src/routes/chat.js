@@ -157,6 +157,7 @@ function chatRoutes(db, { publicQuery = '' } = {}) {
       branches: db.prepare('SELECT code, name FROM branches WHERE active = 1 ORDER BY name').all(),
       extras: db.prepare("SELECT code, name, price, charge_type, kind, deductible, categories FROM extras WHERE active = 1 AND price > 0 AND code <> 'HOTEL' AND kind <> 'recargo' ORDER BY kind DESC, name").all().map((x) => ({ ...x, categories: R.extraCodes(x) })),
       faq: parseFaq(s.chat_faq || FAQ_DEFAULT, s),
+      confirm_wa: s.chat_confirm_wa === '1',
     });
   });
 
@@ -285,7 +286,7 @@ function chatRoutes(db, { publicQuery = '' } = {}) {
         // la reserva ya entró: el recargo lo revisa la agencia
       }
     }
-    const card_url = cardUrlFor(db, result.reservation.code, req, publicQuery);
+    const card_url = s.chat_confirm_wa === '1' ? null : cardUrlFor(db, result.reservation.code, req, publicQuery);
     // Express: el cliente sigue ahí mismo con sus datos y las fotos de la licencia.
     const docs_url = express ? `${req.protocol}://${req.get('host')}/datos/${docsLink(db, rid).docs_token}${publicQuery}` : null;
     // Eligió pagar con tarjeta: sigue en la página del banco con el link de esta reserva, que se confirma sola cuando el pago entra.

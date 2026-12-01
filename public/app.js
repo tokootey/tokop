@@ -6719,6 +6719,7 @@ on(/^\/asistente$/, async (view) => {
           <label class="full">Link de pago de la garantía<input name="deposit_link_url" type="url" maxlength="300" placeholder="https://" value="${esc(s.deposit_link_url || '')}"/></label>
           <label class="check full"><input type="checkbox" name="express_requires_payment" ${s.express_requires_payment === '1' ? 'checked' : ''}/> Entrega express sólo con la reserva paga</label>
           <label class="check full"><input type="checkbox" name="chat_hotel" ${s.chat_hotel === '1' ? 'checked' : ''}/> Ofrecer la entrega en hotel (con menos de 24 hs es express)</label>
+          <label class="check full"><input type="checkbox" name="chat_confirm_wa" ${s.chat_confirm_wa === '1' ? 'checked' : ''}/> Al terminar el pedido, el cliente confirma por WhatsApp (no se le pide la tarjeta)</label>
           <label class="full">Preguntas frecuentes (una por línea: Pregunta | Respuesta)<textarea name="chat_faq" rows="7">${esc(s.chat_faq || s.chat_faq_default || '')}</textarea></label>
           <div class="actions full"><button class="btn primary" type="submit">Guardar</button></div>
         </form>
@@ -6761,6 +6762,7 @@ on(/^\/asistente$/, async (view) => {
     f.chat_enabled = f.chat_enabled ? '1' : '0';
     f.express_requires_payment = f.express_requires_payment ? '1' : '0';
     f.chat_hotel = f.chat_hotel ? '1' : '0';
+    f.chat_confirm_wa = f.chat_confirm_wa ? '1' : '0';
     await run(() => PUT('/settings', f), 'Link de reservas guardado');
     route(); // vuelve a dibujar la pantalla (el aviso de apagado y la vista previa)
   });
@@ -7158,10 +7160,10 @@ async function bookingPage() {
       const text = (paid) =>
         [
           L(`Hola, soy ${name}.`, `Hi, I'm ${name}.`),
-          r.code ? L(`Reserva: ${r.code}`, `Booking: ${r.code}`) : '',
+          cfg.confirm_wa ? L(`Confirmo mi reserva${r.code ? ` ${r.code}` : ''}.`, `I confirm my booking${r.code ? ` ${r.code}` : ''}.`) : r.code ? L(`Reserva: ${r.code}`, `Booking: ${r.code}`) : '',
           L(`Auto: ${o.name}`, `Car: ${o.name}`),
           L(`Fechas: ${when}`, `Dates: ${when}`),
-          paid ? L('Pago: ya aboné por el link de pago', 'Payment: I already paid with the payment link') : L('Pago: todavía no aboné', 'Payment: not paid yet'),
+          cfg.confirm_wa && !paid ? '' : paid ? L('Pago: ya aboné por el link de pago', 'Payment: I already paid with the payment link') : L('Pago: todavía no aboné', 'Payment: not paid yet'),
         ]
           .filter(Boolean)
           .join('\n');
@@ -7172,20 +7174,22 @@ async function bookingPage() {
         'afterend',
         `<div class="card pub-done">
           <div class="pub-ok" aria-hidden="true">✓</div>
-          <h1>${r.express ? L('Reserva express: te faltan dos pasos', 'Express booking: two steps left') : '¡Listo! Te confirmamos por WhatsApp'}</h1>
+          <h1>${r.express ? L('Reserva express: te faltan dos pasos', 'Express booking: two steps left') : cfg.confirm_wa && cfg.whatsapp ? L('¡Listo! Confirmá tu reserva por WhatsApp', 'Done! Confirm your booking on WhatsApp') : '¡Listo! Te confirmamos por WhatsApp'}</h1>
           <p>${esc(o.name)} · ${when} · <b>${money(o.total)}</b></p>
           <p class="muted">${
             r.pay_url
               ? L('Pagala ahora con tarjeta para confirmarla.', 'Pay now by card to confirm it.')
               : wantCard()
                 ? L(`No pudimos abrir el pago con tarjeta. Tu pedido quedó guardado: ${esc(cfg.company)} te escribe para coordinar el pago.`, `We could not open the card payment. Your request is saved: ${esc(cfg.company)} will message you to arrange payment.`)
-                : L(`${esc(cfg.company)} te va a escribir para confirmar la reserva.`, `${esc(cfg.company)} will message you to confirm the booking.`)
+                : cfg.confirm_wa && cfg.whatsapp
+                  ? L(`Tocá el botón y mandale el mensaje a ${esc(cfg.company)} para confirmarla.`, `Tap the button and send the message to ${esc(cfg.company)} to confirm it.`)
+                  : L(`${esc(cfg.company)} te va a escribir para confirmar la reserva.`, `${esc(cfg.company)} will message you to confirm the booking.`)
           }</p>
           ${r.express ? `<p class="field-warn">${ICON.alert}${L('Como retirás en menos de 24 hs y no es en la oficina, para confirmarla tenés que pagar el total y subir tus datos y la foto de tu licencia.', 'Because pick-up is in less than 24 hours and not at the office, to confirm it you must pay the total and upload your details and a photo of your license.')}</p>` : ''}
           ${r.docs_url ? `<a class="btn primary big" href="${esc(r.docs_url)}" rel="noopener">${L('Subir mis datos y fotos', 'Upload my details and photos')}</a>` : ''}
           ${(r.pay_url || cfg.payment_link) && r.code ? `<a class="btn primary big" id="done-pay" href="${esc(r.pay_url || cfg.payment_link)}" target="_blank" rel="noopener">${ICON.money}${L('Pagar la reserva', 'Pay for the booking')}</a>` : ''}
           ${r.card_url ? `<a class="btn primary big" href="${esc(r.card_url)}" rel="noopener">${ICON.money}${L('Dejar mi tarjeta', 'Leave my card')}</a>` : ''}
-          ${cfg.whatsapp ? `<a class="btn ok big" id="done-wa" href="${esc(waHref(false))}" target="_blank" rel="noopener">${WA_ICON}Escribirle a la agencia</a>` : ''}
+          ${cfg.whatsapp ? `<a class="btn ok big" id="done-wa" href="${esc(waHref(false))}" target="_blank" rel="noopener">${WA_ICON}${cfg.confirm_wa ? L('Confirmar por WhatsApp', 'Confirm on WhatsApp') : 'Escribirle a la agencia'}</a>` : ''}
         </div>`,
       );
       $('#done-pay', page)?.addEventListener('click', () => $('#done-wa', page)?.setAttribute('href', waHref(true)));
