@@ -3,40 +3,57 @@
 const { getSettings } = require('./db');
 const { fail } = require('./util');
 
-/** ¿La agencia conectó su WhatsApp (Cloud API de Meta)? Sin esto, los mensajes salen con el link wa.me de siempre. */
-const configured = (s) => Boolean(s.wa_phone_id && s.wa_token && s.wa_template);
+/** ¿La agencia conectó su WhatsApp? Por Callbell (con su clave) o por la Cloud API de Meta. Sin esto, los mensajes salen con el link wa.me de siempre. */
+const configured = (s) => Boolean(s.callbell_token || (s.wa_phone_id && s.wa_token && s.wa_template));
 
 /**
  * Manda un mensaje con la plantilla aprobada de la agencia, que tiene una sola variable ({{1}}) con el texto.
  * Meta no deja mandar texto libre a quien no escribió en las últimas 24 h: por eso va siempre por plantilla.
+ * Con Callbell sale por la cuenta de la agencia: con plantilla si la tiene cargada; sin plantilla va el texto tal cual
+ * (sirve para canales por QR o dentro de las 24 h).
  */
 async function send(db, phone, text) {
   const s = getSettings(db);
   if (!configured(s)) fail(400, 'WhatsApp no está conectado');
   const to = String(phone || '').replace(/\D/g, '');
   if (to.length < 8) fail(400, 'El cliente no tiene un WhatsApp válido');
-  // Meta rechaza variables con saltos de línea o tabulaciones.
-  const body = String(text || '').replace(/\s*\n\s*/g, ' · ').replace(/\s+/g, ' ').trim().slice(0, 900);
+  const callbell = Boolean(s.callbell_token);
+  // Meta rechaza variables de plantilla con saltos de línea o tabulaciones.
+  const body = callbell && !s.callbell_template ? String(text || '').trim().slice(0, 4000) : String(text || '').replace(/\s*\n\s*/g, ' · ').replace(/\s+/g, ' ').trim().slice(0, 900);
   if (!body) fail(400, 'Falta el mensaje');
-  let res;
-  try {
-    res = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(s.wa_phone_id)}/messages`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${s.wa_token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+  const url = callbell ? 'https://api.callbell.eu/v1/messages/send' : `https://graph.facebook.com/v21.0/${encodeURIComponent(s.wa_phone_id)}/messages`;
+  const payload = callbell
+    ? {
+        to: `+${to}`,
+        from: 'whatsapp',
+        type: 'text',
+        content: { text: body },
+        ...(s.callbell_channel && { channel_uuid: s.callbell_channel }),
+        // optin_contact: el cliente dejó su WhatsApp al reservar. Callbell lo exige para mandar plantillas.
+        ...(s.callbell_template && { template_uuid: s.callbell_template, optin_contact: true }),
+      }
+    : {
         messaging_product: 'whatsapp',
         to,
         type: 'template',
         template: { name: s.wa_template, language: { code: s.wa_template_lang || 'es' }, components: [{ type: 'body', parameters: [{ type: 'text', text: body }] }] },
-      }),
+      };
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${callbell ? s.callbell_token : s.wa_token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15000),
     });
   } catch {
     fail(502, 'No se pudo conectar con WhatsApp. Probá de nuevo o mandalo con el botón de siempre.');
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) fail(502, `WhatsApp no lo mandó: ${(data.error && (data.error.error_data?.details || data.error.message)) || res.status}`);
-  return { id: data.messages && data.messages[0] && data.messages[0].id };
+  // Callbell devuelve el error como texto; Meta, como objeto.
+  const why = typeof data.error === 'string' ? data.error : data.error && (data.error.error_data?.details || data.error.message);
+  if (!res.ok) fail(502, `WhatsApp no lo mandó: ${why || res.status}`);
+  return { id: callbell ? data.message && data.message.uuid : data.messages && data.messages[0] && data.messages[0].id };
 }
 
 module.exports = { configured, send };

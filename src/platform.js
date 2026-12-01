@@ -143,6 +143,10 @@ function openPlatform(principalDb, principalFile) {
         pay_gateway: one("SELECT COUNT(*) n FROM settings WHERE key IN ('neo_host', 'neo_client_id', 'neo_client_secret') AND value <> ''").n === 3 ? 1 : 0,
         neo_host: (one("SELECT value FROM settings WHERE key = 'neo_host'") || {}).value || '',
         neo_client_id: (one("SELECT value FROM settings WHERE key = 'neo_client_id'") || {}).value || '',
+        // WhatsApp por Callbell (src/whatsapp.js). La clave tampoco sale de acá.
+        callbell: one("SELECT COUNT(*) n FROM settings WHERE key = 'callbell_token' AND value <> ''").n ? 1 : 0,
+        callbell_template: (one("SELECT value FROM settings WHERE key = 'callbell_template'") || {}).value || '',
+        callbell_channel: (one("SELECT value FROM settings WHERE key = 'callbell_channel'") || {}).value || '',
         logo: (one("SELECT value FROM settings WHERE key = 'company_logo'") || {}).value || null,
         admin_name: (one("SELECT name FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1") || {}).name || null,
         last_login: one("SELECT MAX(at) at FROM audit_log WHERE action = 'login'").at || null,
@@ -223,9 +227,12 @@ function openPlatform(principalDb, principalFile) {
      * Datos de una agencia que cambia el dueño de Floty: nombre, tipo de negocio, logo y su administrador
      * (el primero: nombre y email). La dirección (subdominio) no cambia, para no romper los links ya mandados.
      */
-    updateProfile(id, { name, business_mode, pay_modes, pro_features, logo, admin_name, admin_email, neo_host, neo_client_id, neo_client_secret } = {}) {
+    updateProfile(id, { name, business_mode, pay_modes, pro_features, logo, admin_name, admin_email, neo_host, neo_client_id, neo_client_secret, callbell_token, callbell_template, callbell_channel } = {}) {
       const c = platform.get(id);
       if (!c) fail(404, 'Empresa inexistente');
+      for (const v of [callbell_template, callbell_channel]) {
+        if (v && !/^[0-9a-f-]{32,36}$/i.test(String(v).trim())) fail(400, 'Los identificadores de Callbell (plantilla y canal) son un código de 32 letras y números');
+      }
       if (neo_host && !String(neo_host).trim().toLowerCase().startsWith('https://')) fail(400, 'La dirección del banco tiene que empezar con https://');
       const admin = c.db.prepare("SELECT * FROM users WHERE role = 'admin' AND active = 1 ORDER BY id LIMIT 1").get();
       if (name !== undefined) {
@@ -261,6 +268,10 @@ function openPlatform(principalDb, principalFile) {
       if (neo_client_id !== undefined) setSetting(c.db, 'neo_client_id', String(neo_client_id || '').trim());
       // La clave: vacía = dejar la que está; "-" = borrarla.
       if (neo_client_secret) setSetting(c.db, 'neo_client_secret', neo_client_secret === '-' ? '' : String(neo_client_secret).trim());
+      // Callbell: la clave, igual que la del banco (vacía = dejar la que está; "-" = borrarla).
+      if (callbell_token) setSetting(c.db, 'callbell_token', callbell_token === '-' ? '' : String(callbell_token).trim());
+      if (callbell_template !== undefined) setSetting(c.db, 'callbell_template', String(callbell_template || '').trim());
+      if (callbell_channel !== undefined) setSetting(c.db, 'callbell_channel', String(callbell_channel || '').trim());
       if (logo !== undefined) setSetting(c.db, 'company_logo', logo || '');
       if (admin && admin_name !== undefined) c.db.prepare('UPDATE users SET name = ? WHERE id = ?').run(String(admin_name || 'Administrador').trim().slice(0, 120) || 'Administrador', admin.id);
       if (admin && email && email !== admin.email) c.db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, admin.id);

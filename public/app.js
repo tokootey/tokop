@@ -6314,8 +6314,12 @@ on(/^\/empresas$/, async (view) => {
             { name: 'neo_host', label: `Banco de la agencia: dirección que le dio el banco${c.pay_gateway ? ' · conectado' : ''}`, type: 'url', full: true, attrs: 'placeholder="https://" maxlength="200"' },
             { name: 'neo_client_id', label: 'Banco: ClientID', attrs: 'maxlength="100" autocomplete="off"' },
             { name: 'neo_client_secret', label: `Banco: SecretID${c.pay_gateway ? ' (vacío = dejar el que está; "-" = borrarlo)' : ''}`, type: 'password', attrs: 'maxlength="200" autocomplete="new-password"' },
+            // WhatsApp por Callbell: con la clave, los mensajes al cliente salen por la cuenta de Callbell de esta agencia.
+            { name: 'callbell_token', label: `WhatsApp por Callbell: clave API${c.callbell ? ' · conectado (vacío = dejar la que está; "-" = borrarla)' : ''}`, type: 'password', full: true, attrs: 'maxlength="200" autocomplete="new-password"' },
+            { name: 'callbell_template', label: 'Callbell: plantilla (identificador, opcional)', attrs: 'maxlength="36" autocomplete="off"' },
+            { name: 'callbell_channel', label: 'Callbell: canal (identificador, opcional)', attrs: 'maxlength="36" autocomplete="off"' },
           ],
-          { name: c.name, business_mode: c.business_mode || 'turismo', pay_modes: c.pay_modes || 0, pro_features: c.pro_features || 0, admin_name: c.admin_name || '', admin_email: c.admin_email || '', neo_host: c.neo_host || '', neo_client_id: c.neo_client_id || '' },
+          { name: c.name, business_mode: c.business_mode || 'turismo', pay_modes: c.pay_modes || 0, pro_features: c.pro_features || 0, admin_name: c.admin_name || '', admin_email: c.admin_email || '', neo_host: c.neo_host || '', neo_client_id: c.neo_client_id || '', callbell_template: c.callbell_template || '', callbell_channel: c.callbell_channel || '' },
           'Guardar',
         ) +
         `<div class="card" style="margin-top:14px"><b>¿El administrador no puede entrar?</b>
