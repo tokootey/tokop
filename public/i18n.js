@@ -185,6 +185,8 @@ const EN = {
   '2 · Categoría disponible': '2 · Available category',
   '3 · Cliente': '3 · Customer',
   'Buscar cliente existente': 'Search existing customer',
+  'Nombre, documento o WhatsApp': 'Name, ID or WhatsApp',
+  'No está cargado. Completá sus datos acá abajo.': 'Not on file. Fill in the details below.',
   '+ Cliente nuevo': '+ New customer',
   'Ningún cliente seleccionado.': 'No customer selected.',
   '4 · Vehículo y notas': '4 · Vehicle and notes',

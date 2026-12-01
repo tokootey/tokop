@@ -576,6 +576,7 @@ const DEFAULT_SETTINGS = {
   driver_charges: '0', // '1': al quitar un conductor adicional se quita su cargo, y un administrador edita los cargos hasta el cierre del contrato
   invoice_filters: '0', // '1': Facturas del mes con filtro por estado y orden por fecha o por número
   quick_return: '0', // '1': botón "Recibir sin inspección": el auto vuelve y el km, el combustible y las fotos se cargan después; el contrato sigue abierto
+  customer_search: '0', // '1': en la reserva nueva (rápida) se busca al cliente ya cargado por nombre, documento o WhatsApp
   inspection_videos: '0', // '1': en las fotos de la entrega y la devolución también se suben videos cortos (files.js: tope por video y por reserva)
   date_typing: '0', // '1': en los formularios la fecha se puede escribir a mano (DD/MM/AAAA), además del calendario
   sign_here: '0', // '1': botón "Firmar en esta pantalla" en la reserva (abre el contrato para firmar en el mismo equipo, sin mandar el link)
