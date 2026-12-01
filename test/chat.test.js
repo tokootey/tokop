@@ -56,6 +56,14 @@ test('la configuración pública no expone datos internos', async () => {
   assert.deepEqual(Object.keys(r.data.branches[0]).sort(), ['code', 'name']);
   assert.ok(r.data.faq.some((f) => /Edad mínima/.test(f.q) && /21 años/.test(f.a)));
   assert.ok(!JSON.stringify(r.data).includes('api_key'));
+  // El logo sale en el cotizador solo con el ajuste public_branding.
+  const png = 'data:image/png;base64,iVBORw0KGgo=';
+  setSetting(db, 'company_logo', png);
+  assert.equal((await call('GET', '/api/public/chat/config')).data.logo, null);
+  setSetting(db, 'public_branding', '1');
+  assert.equal((await call('GET', '/api/public/chat/config')).data.logo, png);
+  setSetting(db, 'public_branding', '0');
+  setSetting(db, 'company_logo', '');
 });
 
 test('cotiza disponibilidad y precio sin mostrar cuántos autos quedan', async () => {

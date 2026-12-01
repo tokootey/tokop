@@ -5,7 +5,7 @@ const { getSettings, phoneHint } = require('../db');
 const { computeQuote, youngPricing, youngRules, rentalDays } = require('../pricing');
 const { categoryAvailability, OUT_OF_FLEET } = require('../availability');
 const { ingestQuote } = require('../integration');
-const { cardUrlFor, docsLink } = require('../delivery');
+const { cardUrlFor, docsLink, branding } = require('../delivery');
 const { saveHotel, withHotelExtra, hotelExtra } = require('../hotel');
 const R = require('../reservations');
 const neopayment = require('../neopayment');
@@ -139,6 +139,7 @@ function chatRoutes(db, { publicQuery = '' } = {}) {
     const s = req.settings;
     res.json({
       company: s.company_name,
+      logo: branding(s).logo || null, // con el ajuste public_branding, el cotizador muestra el logo en lugar del nombre
       welcome: s.chat_welcome || `¡Hola! Elegí las fechas y te mostramos los autos disponibles de ${s.company_name} con su precio.`,
       whatsapp: str(s.chat_whatsapp, 30).replace(/[^\d]/g, ''),
       currency: s.currency,

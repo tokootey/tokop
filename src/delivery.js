@@ -518,4 +518,4 @@ function saveCard(db, token, body, { ip }) {
   return { ok: true, card: { holder, brand, last4, exp } };
 }
 
-module.exports = { driverLink, openMissing, requireOpen, requireClose, docsLink, viewDocs, saveDocs, docsUploadTarget, stateOf, requestSignature, preDeliver, photosLink, setLeftPlace, returnLink, viewReturn, returnUploadTarget, viewContract, sign, deliveryPhotos, cardLink, cardUrlFor, viewCard, saveCard };
+module.exports = { branding, driverLink, openMissing, requireOpen, requireClose, docsLink, viewDocs, saveDocs, docsUploadTarget, stateOf, requestSignature, preDeliver, photosLink, setLeftPlace, returnLink, viewReturn, returnUploadTarget, viewContract, sign, deliveryPhotos, cardLink, cardUrlFor, viewCard, saveCard };
