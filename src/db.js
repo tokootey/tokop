@@ -595,6 +595,10 @@ const DEFAULT_SETTINGS = {
   wa_token: '',
   wa_template: '',
   wa_template_lang: 'es',
+  // WhatsApp por Callbell (src/whatsapp.js): con la clave, los mensajes salen por la cuenta de Callbell de la agencia. Lo carga sólo el dueño de Floty.
+  callbell_token: '',
+  callbell_template: '', // identificador de la plantilla aprobada, con una sola variable; vacío = texto libre
+  callbell_channel: '', // identificador del canal, si la agencia tiene más de un WhatsApp en Callbell
   reminder_auto: '0', // recordatorio al cliente 12 horas antes de la entrega (src/reminders.js)
   // Formulario web (ej. el cotizador de discoverushuaia.com.ar)
   webform_enabled: '1',

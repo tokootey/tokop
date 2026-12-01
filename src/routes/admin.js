@@ -13,8 +13,8 @@ const whatsapp = require('../whatsapp');
 const neopayment = require('../neopayment');
 const { ROLES } = require('../auxiliar');
 
-// Los datos del banco (neo_*) los carga sólo el dueño de Floty, por agencia (src/platform.js): acá ni se ven ni se cambian.
-const SECRET_KEYS = ['api_key', 'webhook_secret', 'wa_token', 'neo_host', 'neo_client_id', 'neo_client_secret'];
+// Los datos del banco (neo_*) y de Callbell los carga sólo el dueño de Floty, por agencia (src/platform.js): acá ni se ven ni se cambian.
+const SECRET_KEYS = ['api_key', 'webhook_secret', 'wa_token', 'neo_host', 'neo_client_id', 'neo_client_secret', 'callbell_token', 'callbell_template', 'callbell_channel'];
 // Sólo los cambia el dueño de Floty, desde el panel.
 const OWNER_KEYS = ['pro_features'];
 const INTEGRATION_KEYS = [
