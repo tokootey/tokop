@@ -4586,13 +4586,14 @@ const VEHICLE_FIELDS = [
 /** Pantalla de listado + alta/edición/baja genérica. */
 // rowFilter: qué filas mostrar (p. ej. solo los seguros); defaults: valores que se agregan al crear.
 // summary(rows): una línea arriba de la tabla (p. ej. el total de los gastos que se ven).
-function crudPage({ title, endpoint, fields, columns, searchable, after, before, extraActions, onEdit, confirmEdit, canWrite = () => true, canDelete, nav, rowFilter, defaults, summary, limit, searchHint }) {
+function crudPage({ title, endpoint, fields, columns, searchable, after, before, head, extraActions, onEdit, confirmEdit, canWrite = () => true, canDelete, nav, rowFilter, defaults, summary, limit, searchHint }) {
   const mayDelete = () => (canDelete ? canDelete() : canWrite());
   return async (view) => {
     if (before) await before();
     view.innerHTML = `<div class="page-head"><h1>${esc(title)}</h1>${canWrite() ? '<button class="btn primary" data-new>+ Agregar</button>' : ''}</div>
       ${searchable ? `<div class="toolbar"><input id="crud-q" type="search" placeholder="${esc(searchHint || 'Buscar…')}"/></div>` : ''}
       ${summary ? '<div id="crud-summary"></div>' : ''}<div class="table-wrap" id="crud-table"></div>`;
+    if (head) head($('.page-head', view));
     const load = async () => {
       const q = searchable ? $('#crud-q').value.trim() : '';
       // Con limit se pide uno de más, para saber si quedan otros sin mostrar.
@@ -5069,6 +5070,17 @@ on(
   /^\/gastos$/,
   crudPage({
     title: 'Gastos de los autos',
+    // Planilla para Excel con los gastos de un mes (sin mes = todos).
+    head: (h) => {
+      const box = document.createElement('span');
+      box.className = 'actions';
+      box.innerHTML = `<input type="month" aria-label="Mes a descargar" title="Mes a descargar (vacío = todos)" value="${localISO(new Date()).slice(0, 7)}" style="width:auto"/><button class="btn" type="button">Descargar</button>`;
+      $('h1', h).after(box);
+      $('button', box).addEventListener('click', () => {
+        const m = $('input', box).value;
+        run(() => downloadCsv(`/expenses${m ? `?month=${m}` : ''}`, `gastos-${m || 'todos'}.csv`));
+      });
+    },
     endpoint: 'expenses',
     before: async () => {
       expenseVehicles = await GET('/vehicles');
