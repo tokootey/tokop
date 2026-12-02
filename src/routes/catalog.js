@@ -373,4 +373,4 @@ function catalogRoutes(db, { uploadsDir } = {}) {
   return router;
 }
 
-module.exports = { catalogRoutes, crud, chargeInsurance };
+module.exports = { catalogRoutes, crud, chargeInsurance, EXPENSE_KINDS };

@@ -2,7 +2,9 @@
 
 const express = require('express');
 const { requireAdmin } = require('../auth');
-const { normDate, toAgency } = require('../util');
+const { normDate, toAgency, nowLocal, toCsv, dmy } = require('../util');
+const { cashRows } = require('../cash');
+const { chargeInsurance, EXPENSE_KINDS } = require('./catalog');
 
 /**
  * Estadísticas de la agencia en un período (por fecha de retiro): qué autos y categorías se piden más,
@@ -20,15 +22,64 @@ function statsRoutes(db) {
   // Las ven el administrador y contabilidad.
   const canSee = (req, res, next) => (req.user && req.user.role === 'contable' ? next() : requireAdmin(req, res, next));
   router.get('/stats', canSee, (req, res) => res.json(computeStats(db, req.query)));
+  // Planilla para Excel: cada movimiento de plata del período, por la fecha en que se movió.
+  router.get('/stats/movements', canSee, (req, res) => {
+    const { from, to } = periodOf(req.query);
+    const rows = moneyMovements(db, from, to);
+    const sep = req.query.sep === ';' ? ';' : ',';
+    // Con ';' la compu usa coma decimal: el importe va con coma para que Excel lo lea como número.
+    const num = (n) => (sep === ';' ? Number(n).toFixed(2).replace('.', ',') : Math.round(Number(n) * 100) / 100);
+    const sum = (f) => rows.filter(f).reduce((a, m) => a + Math.abs(m.amount), 0);
+    const inSum = sum((m) => m.amount > 0);
+    const outSum = sum((m) => m.amount < 0);
+    res.type('text/csv').send(
+      toCsv(
+        ['Fecha', 'Movimiento', 'Detalle', 'Auto', 'Forma de pago', 'Entra', 'Sale'],
+        [
+          ...rows.map((m) => [dmy(m.date), m.label, m.detail, m.plate || '', m.method || '', m.amount > 0 ? num(m.amount) : '', m.amount < 0 ? num(-m.amount) : '']),
+          ['', '', '', '', 'Totales', num(inSum), num(outSum)],
+          ['', '', '', '', 'Resultado', num(inSum - outSum), ''],
+        ],
+        sep,
+      ),
+    );
+  });
   return router;
+}
+
+/** El período pedido; sin fechas, el mes en curso (un período cerrado, sin mezclar lo pasado con lo que viene). */
+function periodOf(query = {}) {
+  const now = toAgency(new Date());
+  return {
+    from: normDate(query.from) || `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-01`,
+    to: normDate(query.to) || `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate())}`,
+  };
+}
+
+const PAYMENT_LABELS = { pago: 'Cobro', devolucion: 'Devolución', garantia: 'Garantía', devolucion_garantia: 'Devolución de garantía', recargo: 'Recargo' };
+
+/**
+ * Los movimientos de plata de un período, por fecha: lo que entró y salió por las reservas (la misma regla que la caja:
+ * la garantía sólo en efectivo), los gastos de los autos y el taller (por fecha de entrada). `amount` positivo entra, negativo sale.
+ */
+function moneyMovements(db, from, to) {
+  chargeInsurance(db, nowLocal().slice(0, 10)); // el seguro del mes se carga solo como gasto: que no falte si nadie abrió Gastos
+  return [
+    ...cashRows(db, from, to).map((p) => ({ date: p.at.slice(0, 10), label: PAYMENT_LABELS[p.kind] || p.kind, detail: [p.code, p.customer_name].filter(Boolean).join(' · '), plate: p.plate, method: p.method, amount: p.amount })),
+    ...db
+      .prepare('SELECT e.date, e.kind, e.description, e.amount, v.plate FROM expenses e LEFT JOIN vehicles v ON v.id = e.vehicle_id WHERE e.date BETWEEN ? AND ? AND e.amount <> 0 ORDER BY e.id')
+      .all(from, to)
+      .map((e) => ({ date: e.date, label: `Gasto · ${EXPENSE_KINDS[e.kind] || e.kind || 'Otro'}`, detail: e.description || '', plate: e.plate || 'General', amount: -e.amount })),
+    ...db
+      .prepare('SELECT m.start_date, m.kind, m.description, m.cost, v.plate FROM maintenance m LEFT JOIN vehicles v ON v.id = m.vehicle_id WHERE m.start_date BETWEEN ? AND ? AND m.cost <> 0 ORDER BY m.id')
+      .all(from, to)
+      .map((m) => ({ date: m.start_date, label: 'Taller', detail: m.description || m.kind || '', plate: m.plate, amount: -m.cost })),
+  ].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
 
 /** Las estadísticas de una base: cada agencia ve las suyas y el dueño de Floty, las de cada agencia. */
 function computeStats(db, query = {}) {
-  // Por defecto: el mes en curso (un período cerrado, sin mezclar lo pasado con lo que viene).
-  const now = toAgency(new Date());
-  const to = normDate(query.to) || `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate())}`;
-  const from = normDate(query.from) || `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-01`;
+  const { from, to } = periodOf(query);
   const periodDays = Math.max(1, Math.round((new Date(`${to}T12:00`) - new Date(`${from}T12:00`)) / 86400000) + 1);
   const inPeriod = 'substr(r.pickup_at, 1, 10) BETWEEN ? AND ?';
   const all = (sql, ...p) => db.prepare(sql).all(from, to, ...p);
