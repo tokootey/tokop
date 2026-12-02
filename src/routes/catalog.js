@@ -2,7 +2,10 @@
 
 const express = require('express');
 const { requireAdmin, audit } = require('../auth');
-const { fail, pick, normDate, nowLocal, fmtLocal, compactDoc, docSql } = require('../util');
+const { fail, pick, normDate, nowLocal, fmtLocal, compactDoc, docSql, toCsv, dmy } = require('../util');
+
+// Nombres de los tipos de gasto para la planilla (los mismos de la pantalla Gastos, public/app.js).
+const EXPENSE_KINDS = { taller: 'Taller / mecánico', repuestos: 'Repuestos', combustible: 'Combustible', seguro: 'Seguro', patente: 'Impuestos del auto', lavado: 'Lavado', peajes: 'Peajes / Panapass', estacionamiento: 'Estacionamiento', legales: 'Gastos legales', otro: 'Otro' };
 const { removeCustomerDocuments } = require('./files');
 const { notReceived } = require('../availability');
 const { getSetting, phoneHint, proOn } = require('../db');
@@ -334,9 +337,24 @@ function catalogRoutes(db, { uploadsDir } = {}) {
     }),
   );
   // Gastos de cada auto (taller, repuestos, combustible, seguro…): entran en las ganancias y gastos del mes.
-  router.get('/expenses', (_req, _res, next) => {
+  router.get('/expenses', (req, res, next) => {
     chargeInsurance(db, nowLocal().slice(0, 10));
-    next();
+    if (req.query.format !== 'csv') return next();
+    // Planilla para Excel: los gastos de un mes (?month=2026-11) o todos, con el total al final.
+    const month = /^\d{4}-\d{2}$/.test(req.query.month || '') ? req.query.month : null;
+    const rows = db
+      .prepare(`SELECT e.date, e.kind, e.description, e.amount, v.plate FROM expenses e LEFT JOIN vehicles v ON v.id = e.vehicle_id ${month ? 'WHERE substr(e.date, 1, 7) = ?' : ''} ORDER BY e.date, e.id`)
+      .all(...(month ? [month] : []));
+    const sep = req.query.sep === ';' ? ';' : ',';
+    // Con ';' la compu usa coma decimal: el importe va con coma para que Excel lo lea como número.
+    const num = (n) => (sep === ';' ? Number(n || 0).toFixed(2).replace('.', ',') : Math.round(Number(n || 0) * 100) / 100);
+    res.type('text/csv').send(
+      toCsv(
+        ['Fecha', 'Auto', 'Tipo', 'Detalle', 'Importe'],
+        [...rows.map((e) => [dmy(e.date), e.plate || 'General', EXPENSE_KINDS[e.kind] || e.kind || '', e.description || '', num(e.amount)]), ['', '', '', 'Total', num(rows.reduce((a, e) => a + Number(e.amount || 0), 0))]],
+        sep,
+      ),
+    );
   });
   router.use(
     '/expenses',
