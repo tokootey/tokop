@@ -58,6 +58,7 @@ test('el banco arma el link, avisa el pago y la reserva se confirma sola', async
     const made = bank.checkouts.get('Slug0001');
     assert.equal(made.amount, Math.round(r.total * 100));
     assert.equal(made.metadatas.payment_reference, r.code);
+    assert.equal(made.metadatas.payment_type, 'VISA'); // sólo tarjeta: sin Apple Pay ni Google Pay
     assert.match(made.webhook, /\/api\/public\/pagos\/neopayment$/);
     // Al terminar, el banco devuelve al cliente a la página de la agencia, que le dice cómo salió.
     assert.match(made.url_ok, /\/reservar\?pago=ok$/);

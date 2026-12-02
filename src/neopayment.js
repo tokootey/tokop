@@ -102,6 +102,9 @@ async function link(db, id, req, query = '') {
       source: base,
       metadatas: {
         payment_reference: r.code,
+        // Con esto la página del banco abre directo el formulario de tarjeta, sin los botones de Apple Pay y Google Pay
+        // (su selector mandaba pagos con tarjeta como Apple Pay y el banco los rechazaba con 422).
+        payment_type: 'VISA',
         customer_name: r.customer_name || undefined,
         customer_email: r.customer_email || undefined,
       },
