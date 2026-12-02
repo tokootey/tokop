@@ -5919,7 +5919,7 @@ async function statsView(view, url, { owner = false } = {}) {
   };
   const tile = (v, l, tone = '') => `<div class="stat-tile ${tone}"><b>${v}</b><span>${l}</span></div>`;
   view.innerHTML = `
-    <div class="page-head">${owner ? `<a class="btn link" href="#/empresas">← ${L('Tus agencias', 'Your agencies')}</a>` : ''}<h1>${owner ? `Estadísticas · ${esc(s.company.name)}` : 'Estadísticas'}</h1></div>
+    <div class="page-head">${owner ? `<a class="btn link" href="#/empresas">← ${L('Tus agencias', 'Your agencies')}</a>` : ''}<h1>${owner ? `Estadísticas · ${esc(s.company.name)}` : 'Estadísticas'}</h1>${owner ? '' : '<button class="btn" type="button" id="stats-csv" title="Planilla para Excel con cada cobro, devolución, gasto y taller del período elegido">Descargar movimientos</button>'}</div>
     <div class="chips" role="group" aria-label="Período">${STATS_PERIODS.map(([k, l]) => `<button type="button" class="chip${k === key ? ' on' : ''}" data-period="${k}" aria-pressed="${k === key}">${l}</button>`).join('')}</div>
     <p class="muted stats-range">Reservas que se retiran entre el ${fmtD(s.from)} y el ${fmtD(s.to)}.</p>
     <h2 class="stats-sub">Plata</h2>
@@ -6024,6 +6024,8 @@ async function statsView(view, url, { owner = false } = {}) {
       paintRows();
     }),
   );
+  // Movimientos de plata del período, por la fecha en que se movió la plata.
+  $('#stats-csv', view)?.addEventListener('click', () => run(() => downloadCsv(`/stats/movements?from=${from}&to=${to}`, `movimientos-${from}-a-${to}.csv`)));
   $$('[data-period]', view).forEach((btn) =>
     btn.addEventListener('click', () => {
       state.statsPeriod = btn.dataset.period;
