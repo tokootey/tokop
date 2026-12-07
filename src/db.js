@@ -673,6 +673,8 @@ function migrate(db) {
       COMMIT;`);
   }
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS ux_customer_files_kind ON customer_files(customer_id, kind) WHERE kind <> 'conductor'");
+  // Foto del auto y de la categoría (ruta dentro de la carpeta de archivos): se ve en Autos y en el link de reservas.
+  for (const t of ['vehicles', 'categories']) if (!has(t, 'photo')) db.exec(`ALTER TABLE ${t} ADD COLUMN photo TEXT`);
   if (!has('users', 'must_change_password')) db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
   if (!has('sessions', 'created_at')) db.exec('ALTER TABLE sessions ADD COLUMN created_at TEXT');
   if (!has('sessions', 'last_seen')) db.exec('ALTER TABLE sessions ADD COLUMN last_seen TEXT');
