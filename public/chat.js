@@ -167,6 +167,7 @@ input, select, textarea { font: inherit; font-size: 14px; padding: 8px 9px; bord
           el(
             'div',
             { class: 'card' },
+            o.photo ? el('img', { alt: '', loading: 'lazy', style: 'width:100%;height:120px;object-fit:cover;border-radius:8px', src: `${base}/api/public/chat/photo/${encodeURIComponent(o.code)}?v=${encodeURIComponent(o.photo)}${opts.empresa ? `&empresa=${encodeURIComponent(opts.empresa)}` : ''}` }) : null,
             el('b', {}, o.name),
             details ? el('small', {}, details) : null,
             o.description ? el('small', {}, o.description) : null,

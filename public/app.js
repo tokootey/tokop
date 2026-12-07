@@ -3457,6 +3457,42 @@ async function openBlocked(r, query = '') {
   return true;
 }
 
+const catalogPhotoSrc = (table, row) => `/api/${table}/${row.id}/photo?v=${encodeURIComponent(row.photo)}`;
+
+/** Foto de un auto o de una categoría, al pie del formulario de editar: se guarda al elegirla (no espera al "Guardar") y reemplaza a la anterior. */
+function catalogPhotoField(table, row, label, onChange = () => {}) {
+  const box = document.createElement('div');
+  box.className = 'full';
+  const paint = () => {
+    box.innerHTML = `<span class="muted">${esc(label)}</span>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:4px">${row.photo ? `<img alt="Foto" style="height:72px;max-width:140px;object-fit:cover;border-radius:8px" src="${catalogPhotoSrc(table, row)}">` : ''}
+      <label class="btn small">${row.photo ? 'Cambiar foto' : 'Elegir foto'}<input type="file" accept="image/*" hidden></label>
+      ${row.photo ? '<button type="button" class="btn small" data-photo-off>Quitar</button>' : ''}</div>`;
+  };
+  const done = (photo, message) => {
+    row.photo = photo;
+    paint();
+    onChange();
+    toast(message);
+  };
+  box.addEventListener('change', (e) =>
+    run(async () => {
+      const file = e.target.files[0];
+      if (!file) return;
+      toast('Subiendo…');
+      const blob = await shrinkImage(file, 1000, 0.8); // se ve chica: 1000 px alcanzan y la página de reservas carga rápido
+      const res = await fetch(`/api/${table}/${row.id}/photo`, { method: 'POST', headers: { 'Content-Type': blob.type || file.type || 'application/octet-stream' }, credentials: 'same-origin', body: blob });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'No se pudo subir la foto');
+      done((await res.json()).photo, 'Foto guardada');
+    }),
+  );
+  box.addEventListener('click', (e) => {
+    if (e.target.closest('[data-photo-off]')) run(async () => (await DEL(`/${table}/${row.id}/photo`), done(null, 'Foto quitada')));
+  });
+  paint();
+  $('#modal-body .form-grid').append(box);
+}
+
 /**
  * Achica las fotos antes de subirlas: 1600 px en el lado largo, JPEG 0,75 (~250 KB, se sigue viendo un rayón).
  * Las del celular pesan varios MB y el servidor no acepta fotos de más de 1 MB. Los PDF van tal cual.
@@ -4715,6 +4751,7 @@ on(
     // Seguro e inspección técnica: rojo si venció, ámbar si vence en 30 días.
     const doc = (label, d) => `<div><dt>${label}</dt><dd class="doc-${d ? dueTone(d) : 'wait'}">${d ? fmtD(d) : '—'}</dd></div>`;
     const card = (v) => `<article class="vcard st-${v.status}" data-id="${v.id}">
+        ${v.photo ? `<img class="vcard-photo" alt="" loading="lazy" src="${catalogPhotoSrc('vehicles', v)}">` : ''}
         <div class="vcard-top">
           <div class="vcard-name"><b>${esc([v.brand, v.model].filter(Boolean).join(' ') || v.category_name)}</b><small>${[v.year, `Cat. ${esc(v.category_code)}`, esc(v.color || ''), choferesMode() && v.period_rate > 0 ? `${moneyRound(v.period_rate)} ${payModes() && Number(v.pay_every) === 12 ? 'cada 12 h' : `por ${periodWord()}`}` : '', payModes() && !(v.period_rate > 0) && Number(v.pay_every) === 12 ? 'paga cada 12 h' : '', choferesMode() && v.rest_day_free ? 'domingos libres' : ''].filter(Boolean).join(' · ')}</small></div>
           ${badge(v.status)}
@@ -4939,6 +4976,7 @@ on(
           toast('Guardado');
           load();
         });
+        catalogPhotoField('vehicles', v, 'Foto del auto (se ve en esta pantalla y en el link de reservas)', paint);
       } else if (e.target.closest('[data-del]')) {
         if (!(await confirmModal({ title: `Borrar ${v.plate}`, text: 'El auto se borra de la flota. Si tiene reservas, no se puede borrar: ponelo "Fuera de servicio".', ok: 'Borrar auto', danger: true }))) return;
         await run(() => DEL(`/vehicles/${v.id}`), 'Auto borrado');
@@ -5182,6 +5220,7 @@ on(/^\/tarifas$/, async (view) => {
     {
       key: 'categories',
       label: 'Categorías y tarifas',
+      onEdit: (row) => catalogPhotoField('categories', row, 'Foto de la categoría (se ve en el link de reservas; sin foto, sale la de uno de sus autos)'),
       fields: [
         { name: 'code', label: 'Código (el que usa el cotizador)', required: true },
         { name: 'name', label: 'Nombre', required: true },
@@ -5344,7 +5383,7 @@ on(/^\/tarifas$/, async (view) => {
   );
   if (current === 'recargos') return surchargesTab($('#tab-body', view));
   const tab = tabs.find((t) => t.key === current);
-  await crudPage({ title: tab.label, endpoint: tab.endpoint || tab.key, fields: tab.fields, columns: tab.columns, canWrite: isAdmin, after: loadCatalogs, rowFilter: tab.rowFilter, defaults: tab.defaults })($('#tab-body'));
+  await crudPage({ title: tab.label, endpoint: tab.endpoint || tab.key, fields: tab.fields, columns: tab.columns, canWrite: isAdmin, after: loadCatalogs, onEdit: tab.onEdit,rowFilter: tab.rowFilter, defaults: tab.defaults })($('#tab-body'));
   if (tab.intro) $('#tab-body .page-head').insertAdjacentHTML('afterend', `<p class="muted tab-intro">${esc(tab.intro)}</p>`);
 }, 'tarifas');
 
@@ -7088,17 +7127,18 @@ async function bookingPage() {
       ? options
           .map((o) => {
             const info = [o.description, o.seats ? `${o.seats} ${L('asientos', 'seats')}` : ''].filter(Boolean).join(' · ');
+            const photo = o.photo ? `<img class="car-photo" alt="" loading="lazy" src="/api/public/chat/photo/${encodeURIComponent(o.code)}?v=${encodeURIComponent(o.photo)}${empresa ? `&empresa=${encodeURIComponent(empresa)}` : ''}">` : '';
             // Auto "de consulta": no se elige ni se paga acá, se conversa con la agencia.
             if (o.inquiry_only) {
               if (!cfg.whatsapp) return '';
               const ask = L(`Hola, quiero consultar por ${o.name} del ${fmtDT(localISO(from))} al ${fmtDT(localISO(to))}.`, `Hi, I'd like to ask about ${o.name} from ${fmtDT(localISO(from))} to ${fmtDT(localISO(to))}.`);
               return `<a class="car" style="text-decoration:none" href="https://wa.me/${esc(cfg.whatsapp)}?text=${encodeURIComponent(ask)}" target="_blank" rel="noopener">
-                <span class="car-info"><b>${esc(o.name)}</b>${info ? `<small>${esc(info)}</small>` : ''}</span>
+                ${photo}<span class="car-info"><b>${esc(o.name)}</b>${info ? `<small>${esc(info)}</small>` : ''}</span>
                 <span class="price" style="display:flex;align-items:center;gap:6px;font-size:14px">${WA_ICON}${L('Consultar por WhatsApp', 'Ask on WhatsApp')}</span>
               </a>`;
             }
             return `<button type="button" class="car${o.code === pick ? ' on' : ''}" data-cat="${esc(o.code)}" aria-pressed="${o.code === pick}">
-              <span class="car-info"><b>${esc(o.name)}</b>${info ? `<small>${esc(info)}</small>` : ''}${
+              ${photo}<span class="car-info"><b>${esc(o.name)}</b>${info ? `<small>${esc(info)}</small>` : ''}${
                 o.promo || o.high_demand || o.few_left
                   ? `<span class="car-tags">${o.promo ? `<i class="tag-promo">${esc(o.promo.name)}</i>` : ''}${o.high_demand ? `<i class="tag-demand">${L('Alta demanda', 'High demand')}</i>` : ''}${o.few_left ? `<i class="tag-few">${L('Último disponible', 'Last one left')}</i>` : ''}</span>`
                   : ''

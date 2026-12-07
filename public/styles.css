@@ -1019,3 +1019,8 @@ input[aria-invalid="true"] { border-color: #c62828 !important; box-shadow: 0 0 0
 .demand-price { text-align: right; white-space: nowrap; }
 .demand-price b { font-size: 18px; }
 .demand-price small.up { color: #9a5b00; font-weight: 700; }
+
+/* Fotos de los autos: arriba de la tarjeta en Autos y a la izquierda de cada opción en el link de reservas. */
+.vcard-photo { width: 100%; height: 150px; object-fit: cover; border-radius: 12px; }
+.car-photo { width: 116px; height: 82px; object-fit: cover; border-radius: 10px; flex: none; }
+.car-photo + .car-info { flex: 1; }

@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const express = require('express');
 const { fail, nowLocal } = require('../util');
 const { zoned, getSettings } = require('../db');
-const { audit } = require('../auth');
+const { audit, requireAdmin } = require('../auth');
 
 /** Tipos aceptados: fotos de celular (incluidas las HEIC de iPhone) y PDF. */
 const TYPES = {
@@ -124,6 +124,29 @@ function saveReservationFile(db, uploadsDir, reservationId, { stage, name, mime,
   return db.prepare('SELECT id, stage, name, mime, size, created_at FROM reservation_files WHERE id = ?').get(id);
 }
 
+/** Pone (o saca, sin `body`) la foto de un auto o de una categoría: una sola, la nueva reemplaza a la anterior. */
+function setCatalogPhoto(db, uploadsDir, table, row, mime, body) {
+  // El nombre cambia con cada foto: sirve de versión para que el navegador no muestre la vieja.
+  const rel = body ? path.join('catalogo', `${table}-${row.id}-${crypto.randomBytes(6).toString('hex')}.${TYPES[mime]}`) : null;
+  if (rel) {
+    fs.mkdirSync(path.join(uploadsDir, 'catalogo'), { recursive: true });
+    fs.writeFileSync(path.join(uploadsDir, rel), body);
+  }
+  db.prepare(`UPDATE ${table} SET photo = ? WHERE id = ?`).run(rel, row.id);
+  // shortcut: al borrar el auto o la categoría su foto queda en el disco; limpiarla si llega a ocupar lugar.
+  if (row.photo) fs.rmSync(path.join(uploadsDir, row.photo), { force: true });
+  return rel;
+}
+
+/** Manda la foto de un auto o de una categoría (no es un dato privado: también sale en el link de reservas). */
+function sendCatalogPhoto(res, uploadsDir, rel) {
+  const abs = rel && path.join(uploadsDir, rel);
+  if (!abs || !fs.existsSync(abs)) fail(404, 'Sin foto');
+  res.set('Cache-Control', 'max-age=31536000, immutable');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.type(path.extname(abs)).sendFile(path.resolve(abs));
+}
+
 /** Ajuste inspection_videos: un video sólo entra si la agencia lo tiene prendido, la reserva no llegó al tope y queda lugar en el disco. */
 function videoAllowed(db, uploadsDir, reservationId) {
   if (getSettings(db).inspection_videos !== '1') fail(415, 'Formato no admitido: subí fotos (JPG, PNG, HEIC) o PDF');
@@ -215,7 +238,24 @@ function fileRoutes(db, uploadsDir) {
     res.status(204).end();
   });
 
+  // Foto de cada auto y de cada categoría. La del auto la carga cualquiera del mostrador; la de la categoría, el administrador (como las tarifas).
+  for (const table of ['vehicles', 'categories']) {
+    const guard = table === 'categories' ? [requireAdmin] : [];
+    const row = (id) => db.prepare(`SELECT id, photo FROM ${table} WHERE id = ?`).get(Number(id)) || fail(404, 'No encontrado');
+    router.post(`/${table}/:id/photo`, ...guard, express.raw({ type: () => true, limit: MAX_PHOTO }), (req, res) => {
+      const r = row(req.params.id);
+      const mime = uploadedType(req);
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(mime)) fail(415, 'Subí una foto JPG, PNG o WEBP'); // las que muestra cualquier navegador
+      res.status(201).json({ photo: setCatalogPhoto(db, uploadsDir, table, r, mime, req.body) });
+    });
+    router.delete(`/${table}/:id/photo`, ...guard, (req, res) => {
+      setCatalogPhoto(db, uploadsDir, table, row(req.params.id));
+      res.status(204).end();
+    });
+    router.get(`/${table}/:id/photo`, (req, res) => sendCatalogPhoto(res, uploadsDir, row(req.params.id).photo));
+  }
+
   return router;
 }
 
-module.exports = { fileRoutes, sendStored, uploadedType, saveReservationFile, saveCustomerDocument, MAX_PDF, looksLike, TYPES, STAGES, DOC_KINDS, removeCustomerDocuments };
+module.exports = { fileRoutes, sendCatalogPhoto, sendStored, uploadedType, saveReservationFile, saveCustomerDocument, MAX_PDF, looksLike, TYPES, STAGES, DOC_KINDS, removeCustomerDocuments };

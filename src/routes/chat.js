@@ -10,6 +10,7 @@ const { saveHotel, withHotelExtra, hotelExtra } = require('../hotel');
 const R = require('../reservations');
 const neopayment = require('../neopayment');
 const { fail, normDateTime, nowLocal } = require('../util');
+const { sendCatalogPhoto } = require('./files');
 
 /**
  * Asistente de reservas: el chat que la agencia pone en su página web con una línea
@@ -92,7 +93,7 @@ function licenseProblem(expiry, return_at) {
 
 const str = (v, max = MAX_TEXT) => (v === undefined || v === null ? '' : String(v).trim().slice(0, max));
 
-function chatRoutes(db, { publicQuery = '' } = {}) {
+function chatRoutes(db, { publicQuery = '', uploadsDir } = {}) {
   const router = express.Router();
 
   const hits = new Map();
@@ -162,6 +163,18 @@ function chatRoutes(db, { publicQuery = '' } = {}) {
     });
   });
 
+  // Foto de la categoría; si no tiene una propia, la de uno de sus autos.
+  const photoOf = (categoryId) =>
+    (db.prepare('SELECT photo FROM categories WHERE id = ?').get(categoryId) || {}).photo ||
+    (db.prepare('SELECT photo FROM vehicles WHERE category_id = ? AND photo IS NOT NULL ORDER BY id LIMIT 1').get(categoryId) || {}).photo ||
+    null;
+  // Al público sólo le llega el nombre del archivo: le sirve de versión en la dirección de la foto.
+  const photoName = (categoryId) => (photoOf(categoryId) || '').split(/[\\/]/).pop() || null;
+  router.get('/photo/:code', (req, res) => {
+    const c = db.prepare('SELECT id FROM categories WHERE code = ? AND active = 1').get(str(req.params.code, 20));
+    sendCatalogPhoto(res, uploadsDir, c && photoOf(c.id));
+  });
+
   router.post('/quote', (req, res) => {
     if (limited(`q:${req.ip}`, 60, 10 * 60 * 1000)) fail(429, 'Demasiadas consultas, probá en unos minutos');
     const b = req.body || {};
@@ -192,11 +205,11 @@ function chatRoutes(db, { publicQuery = '' } = {}) {
       .filter((c) => c.available > 0)
       .map((c) => {
         // Sin precio: la agencia lo conversa por WhatsApp.
-        if (inquiry.has(c.code)) return { code: c.code, name: c.name, description: c.description || '', seats: c.seats, transmission: c.transmission, inquiry_only: true, total: Infinity };
+        if (inquiry.has(c.code)) return { code: c.code, name: c.name, photo: photoName(c.id), description: c.description || '', seats: c.seats, transmission: c.transmission, inquiry_only: true, total: Infinity };
         // Conductor joven: cada auto sale ya con su seguro obligatorio, no sólo el elegido.
         const q = computeQuote(db, { ...range, extras: R.withYoungInsurance(db, { ...range, category_id: c.id, extras: extrasFor(c) }), category_id: c.id });
         // Al público sólo se le muestra lo necesario: nunca cuántos autos quedan exactamente.
-        return { code: c.code, name: c.name, description: c.description || '', seats: c.seats, transmission: c.transmission, days: q.days, total: q.total, deposit: q.deposit, few_left: c.available <= 1, high_demand: q.dynamic_pct > 0, promo: q.promo, one_way_fee: q.one_way_fee, young_driver_fee: q.young_driver_fee, after_hours_fee: q.after_hours_fee, branch_fee: q.branch_fee, extra_hours_fee: q.extra_hours_fee };
+        return { code: c.code, name: c.name, photo: photoName(c.id), description: c.description || '', seats: c.seats, transmission: c.transmission, days: q.days, total: q.total, deposit: q.deposit, few_left: c.available <= 1, high_demand: q.dynamic_pct > 0, promo: q.promo, one_way_fee: q.one_way_fee, young_driver_fee: q.young_driver_fee, after_hours_fee: q.after_hours_fee, branch_fee: q.branch_fee, extra_hours_fee: q.extra_hours_fee };
       })
       .sort((a, b2) => a.total - b2.total)
       .map((o) => (o.inquiry_only ? { ...o, total: null } : o));

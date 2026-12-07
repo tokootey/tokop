@@ -79,7 +79,7 @@ function companyApi(db, { uploadsDir, company, platform }) {
 
   const publicQuery = company && !company.principal ? `?empresa=${company.slug}` : '';
   app.use('/api/public/webform', webformRoutes(db, { publicQuery }));
-  app.use('/api/public/chat', chatRoutes(db, { publicQuery }));
+  app.use('/api/public/chat', chatRoutes(db, { publicQuery, uploadsDir }));
   app.use('/api/public/v1', publicRoutes(db, { publicQuery }));
   app.use('/api/public/hotel', hotelRoutes(db, reservationLog));
   app.use('/api/public/entrega', deliveryPublicRoutes(db, uploadsDir));
