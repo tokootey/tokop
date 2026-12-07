@@ -2724,9 +2724,9 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     extend: () =>
       openModal(
         `Extender ${r.code}`,
-        `<p class="muted">Hoy devuelve el ${fmtDT(r.return_at)}. Los días nuevos se cobran con la misma tarifa del contrato, salvo que pongas otro importe.</p>${formHtml(
+        `<p class="muted">Hoy devuelve el ${fmtDT(r.return_at)}. Los días nuevos se cobran con la misma tarifa del contrato, salvo que pongas otro importe. Si la extendiste de más, poné la fecha correcta: los días que sobran se descuentan.</p>${formHtml(
           [
-            { name: 'return_at', label: 'Nueva fecha y hora de devolución', type: 'datetime-local', required: true, attrs: `min="${esc(r.return_at)}"` },
+            { name: 'return_at', label: 'Nueva fecha y hora de devolución', type: 'datetime-local', required: true, attrs: `min="${esc(r.pickup_at)}"` },
             { name: 'extra_amount', label: 'Importe de la extensión (opcional)', type: 'number', attrs: 'min="0"' },
           ],
           { return_at: localISO(addDays(new Date(`${r.return_at}:00`), 1)) },
@@ -2734,7 +2734,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         )}`,
         async (d) => {
           const x = await POST(`/reservations/${r.id}/extend`, d);
-          toast(`Alquiler extendido hasta el ${x.return_at.slice(8, 10)}/${x.return_at.slice(5, 7)} a las ${x.return_at.slice(11, 16)}. Total: ${money(x.total)}`);
+          toast(`${x.return_at < r.return_at ? 'Devolución corregida: ahora es' : 'Alquiler extendido hasta'} el ${x.return_at.slice(8, 10)}/${x.return_at.slice(5, 7)} a las ${x.return_at.slice(11, 16)}. Total: ${money(x.total)}`);
           reload();
         },
       ),

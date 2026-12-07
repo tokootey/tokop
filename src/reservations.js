@@ -512,8 +512,11 @@ function extendReservation(db, id, input, userId) {
   if (!r) fail(404, 'Reserva inexistente');
   if (r.status !== 'en_curso' || r.periods.length) fail(409, 'Solo se extiende un alquiler en curso');
   const return_at = normDateTime(input.return_at);
-  if (!return_at || return_at <= r.return_at) fail(400, 'La nueva devolución tiene que ser posterior a la actual');
-  if (!isVehicleFree(db, { vehicle_id: r.vehicle_id, pickup_at: r.return_at, return_at, exclude_reservation_id: r.id })) {
+  // Una fecha anterior corrige una extensión hecha de más (o acorta el alquiler): nunca antes del retiro.
+  if (!return_at || return_at === r.return_at) fail(400, 'Poné una fecha de devolución distinta de la actual');
+  if (return_at <= r.pickup_at) fail(400, 'La devolución tiene que ser posterior al retiro');
+  const shorter = return_at < r.return_at;
+  if (!shorter && !isVehicleFree(db, { vehicle_id: r.vehicle_id, pickup_at: r.return_at, return_at, exclude_reservation_id: r.id })) {
     fail(409, 'El auto ya está reservado en esos días: cambiá de auto la otra reserva antes de extender');
   }
   const quote = computeQuote(db, { ...r, return_at, exclude_reservation_id: r.id, dynamic_pct: (r.pricing && r.pricing.dynamic_pct) || 0 });
@@ -521,9 +524,19 @@ function extendReservation(db, id, input, userId) {
   const agreed = r.pricing && r.pricing.calculated_total !== undefined;
   const given = input.extra_amount !== undefined && input.extra_amount !== null && input.extra_amount !== '';
   if (given && !(Number(input.extra_amount) >= 0)) fail(400, 'El importe de la extensión tiene que ser un número mayor o igual a 0');
-  const extra = given ? round2(input.extra_amount) : agreed ? round2((days - r.days) * (r.days ? r.total / r.days : 0)) : round2(quote.total - r.total);
+  const prev = (r.pricing && r.pricing.extensions) || [];
+  // Volver justo a la fecha que había antes de una extensión la deshace tal cual se cobró.
+  const undo = shorter ? prev.findIndex((e) => e.from === return_at) : -1;
+  const extra =
+    undo >= 0
+      ? -round2(prev.slice(undo).reduce((sum, e) => sum + e.amount, 0))
+      : given && !shorter
+        ? round2(input.extra_amount)
+        : agreed
+          ? round2((days - r.days) * (r.days ? r.total / r.days : 0))
+          : round2(quote.total - r.total);
   const total = round2(r.total + extra);
-  const extensions = [...((r.pricing && r.pricing.extensions) || []), { from: r.return_at, to: return_at, days: days - r.days, amount: extra }];
+  const extensions = undo >= 0 ? prev.slice(0, undo) : [...prev, { from: r.return_at, to: return_at, days: days - r.days, amount: extra }];
   const pricing = agreed || given ? { ...quote, source: (agreed && r.pricing.source) || 'acordado', calculated_total: quote.total, total, extensions } : { ...quote, extensions };
   db.prepare('UPDATE reservations SET return_at = ?, days = ?, total = ?, pricing = ?, updated_at = ? WHERE id = ?').run(return_at, days, total, JSON.stringify(pricing), nowLocal(), r.id);
   log(db, r.id, userId, 'extendida', { hasta: return_at, dias: days - r.days, importe: extra });

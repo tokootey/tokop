@@ -14,7 +14,8 @@ test('extender un alquiler en curso: suma los días nuevos y no pisa otra reserv
     // Precio del sistema: 3 días a 50. Dos días más → 5 días, 250.
     const r = app.rent();
     assert.deepEqual([r.days, r.total], [3, 150]);
-    assert.equal((await extend(r, { return_at: at(2, 8) })).status, 400); // antes de la devolución actual
+    assert.equal((await extend(r, { return_at: r.pickup_at })).status, 400); // no antes del retiro
+    assert.equal((await extend(r, { return_at: r.return_at })).status, 400); // la misma fecha
     const longer = (await extend(r, { return_at: at(5, 8) })).data;
     assert.deepEqual([longer.return_at, longer.days, longer.total, longer.status], [at(5, 8), 5, 250, 'en_curso']);
     assert.deepEqual(longer.pricing.extensions, [{ from: at(3, 8), to: at(5, 8), days: 2, amount: 100 }]);
@@ -32,6 +33,15 @@ test('extender un alquiler en curso: suma los días nuevos y no pisa otra reserv
     const b = app.reserve({ vehicle_id: 2, price_override: 120 });
     await call('POST', `/api/reservations/${b.id}/checkout`, {});
     assert.equal((await extend(b, { return_at: at(4, 8) })).data.total, 160);
+
+    // Extendida por error: volver a una fecha anterior deshace cada extensión tal cual se cobró.
+    const back = (await extend(r, { return_at: at(5, 8) })).data;
+    assert.deepEqual([back.days, back.total, back.pricing.extensions.length], [5, 250, 1]);
+    const original = (await extend(r, { return_at: at(3, 8) })).data;
+    assert.deepEqual([original.days, original.total, original.pricing.extensions], [3, 150, []]);
+    // Acortar a una fecha cualquiera, con precio acordado: se descuentan los días a 40.
+    const cut = (await extend(b, { return_at: at(2, 8) })).data;
+    assert.deepEqual([cut.days, cut.total], [2, 80]);
 
     // Una reserva que todavía no salió no se extiende: se modifica.
     assert.equal((await extend(app.reserve({ category_id: 2, vehicle_id: 3 }), { return_at: at(9, 8) })).status, 409);
