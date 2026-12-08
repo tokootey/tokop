@@ -37,7 +37,7 @@ function paddedRange(db, pickup_at, return_at) {
 /** Vehículos de una categoría libres en el rango (sin reservas solapadas). */
 function availableVehicles(db, { category_id, pickup_at, return_at, exclude_reservation_id = 0, branch_id = 0 }) {
   const [from, to] = paddedRange(db, pickup_at, return_at);
-  const here = byBranch(db) && Number(branch_id) ? Number(branch_id) : 0; // ajuste fleet_by_branch: sólo los autos de la sucursal de retiro
+  const here = byBranch(db) && Number(branch_id) ? Number(branch_id) : 0; // ajuste fleet_by_branch: sólo los autos de la sucursal del usuario (sin sucursal, todos)
   return db
     .prepare(
       `SELECT v.*, b.name AS branch_name FROM vehicles v
