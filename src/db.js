@@ -574,6 +574,7 @@ const DEFAULT_SETTINGS = {
   strict_contract: '0', // '1': no se entrega ni se cierra un contrato si falta algo (delivery.js: requireOpen, requireClose)
   move_confirm: '0', // '1': antes de cambiar un auto de sucursal se confirma, con la placa, de dónde sale y a dónde va
   driver_charges: '0', // '1': al quitar un conductor adicional se quita su cargo, y un administrador edita los cargos hasta el cierre del contrato
+  receivables: '0', // '1': el administrador cierra contratos con saldo sin cobrar, y hay una pantalla Cuentas por cobrar (administrador y contable)
   invoice_filters: '0', // '1': Facturas del mes con filtro por estado y orden por fecha o por número
   quick_return: '0', // '1': botón "Recibir sin inspección": el auto vuelve y el km, el combustible y las fotos se cargan después; el contrato sigue abierto
   fleet_by_branch: '0', // '1': a una reserva o contrato sólo se le asigna un auto que esté en su sucursal de retiro (availability.js, reservations.assertBranch)

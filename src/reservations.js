@@ -755,15 +755,19 @@ function addNote(db, id, input, userId) {
   return { ok: true };
 }
 
-/** Cierra un contrato que quedó pendiente después de la devolución. Con saldo o cargos sin cobrar no se puede. */
-function closeContract(db, id, userId) {
+/**
+ * Cierra un contrato que quedó pendiente después de la devolución. Con saldo o cargos sin cobrar no se puede,
+ * salvo `withDebt` (ajuste receivables, sólo administrador): se cierra igual y la deuda queda en Cuentas por cobrar.
+ */
+function closeContract(db, id, userId, withDebt = false) {
   const r = getReservation(db, id);
   if (!r) fail(404, 'Reserva inexistente');
   if (!r.contract || !r.contract.in_at) fail(409, 'El auto todavía no fue devuelto');
   if (r.contract.closed_at) fail(409, 'El contrato ya está cerrado');
-  if (r.balance.pending > 0.005) fail(409, `No se puede cerrar el contrato: hay ${r.balance.pending} sin cobrar. Cobralo o corregí los cargos primero.`);
+  const owes = r.balance.pending > 0.005;
+  if (owes && !withDebt) fail(409, `No se puede cerrar el contrato: hay ${r.balance.pending} sin cobrar. Cobralo o corregí los cargos primero.`);
   db.prepare('UPDATE contracts SET closed_at = ?, pending_note = NULL WHERE id = ?').run(nowLocal(), r.contract.id);
-  log(db, r.id, userId, 'contrato_cerrado');
+  log(db, r.id, userId, 'contrato_cerrado', owes ? `Con saldo pendiente: ${r.balance.pending}` : null);
   return getReservation(db, r.id);
 }
 
