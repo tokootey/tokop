@@ -1,7 +1,7 @@
 'use strict';
 
 const { HttpError, pick } = require('./util');
-const { proOn } = require('./db');
+const { proOn, getSetting } = require('./db');
 
 const ROLES = ['admin', 'operador', 'auxiliar', 'contable'];
 
@@ -75,4 +75,23 @@ function contableGuard() {
   };
 }
 
-module.exports = { auxiliarGuard, contableGuard, ROLES };
+/**
+ * Notas internas del cliente (ajuste customer_notes_docs): las ven y las cargan sólo administrador y operador.
+ * A los demás el dato no les llega, venga en la respuesta que venga, y lo que manden en ese campo se descarta.
+ */
+const NOTES_ROLES = ['admin', 'operador'];
+const INTERNAL = new Set(['internal_notes', 'customer_internal_notes']);
+const seesInternal = (db, user) => Boolean(user) && NOTES_ROLES.includes(user.role) && getSetting(db, 'customer_notes_docs') === '1';
+const hide = (v) =>
+  Array.isArray(v) ? v.map(hide) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([k]) => !INTERNAL.has(k)).map(([k, x]) => [k, hide(x)])) : v;
+function notesGuard(db) {
+  return (req, res, next) => {
+    if (seesInternal(db, req.user)) return next();
+    if (req.body && typeof req.body === 'object') delete req.body.internal_notes;
+    const json = res.json.bind(res);
+    res.json = (body) => json(hide(body));
+    next();
+  };
+}
+
+module.exports = { auxiliarGuard, contableGuard, notesGuard, seesInternal, ROLES };

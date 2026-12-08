@@ -917,6 +917,9 @@ const saveFoldedHoy = (v) => {
 };
 const ROLE_LABEL = { admin: 'Administrador', operador: 'Operador', auxiliar: 'Auxiliar de flota', contable: 'Contabilidad (consulta y gastos)' };
 const isContable = () => !!state.user && state.user.role === 'contable';
+// Ajuste customer_notes_docs: notas del cliente en la reserva, el contrato y la factura; las internas las ven administrador y operador.
+const custNotesOn = () => settingOn('customer_notes_docs');
+const seesInternalNotes = () => custNotesOn() && !!state.user && ['admin', 'operador'].includes(state.user.role);
 // Palabra que se entiende en todos los países; Panamá (Ancon) pidió "Revisado".
 const inspectionWord = () => (state.settings.country === 'PA' ? 'Revisado' : 'Inspección técnica');
 /** Vencimientos de un auto: seguro, inspección y cédula de circulación (rojo si venció, ámbar si falta poco). */
@@ -2387,6 +2390,8 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           }
           ${r.flight ? `<dt>Vuelo</dt><dd>${esc(r.flight)}</dd>` : ''}
           <dt>Notas</dt><dd>${esc(r.notes || '—')}</dd>
+          ${custNotesOn() && r.customer_notes ? `<dt>Notas del cliente</dt><dd>${esc(r.customer_notes)}</dd>` : ''}
+          ${seesInternalNotes() && r.customer_internal_notes ? `<dt class="no-print">Nota interna</dt><dd class="no-print notes-box">${esc(r.customer_internal_notes)} <small class="muted">(no la ve el cliente)</small></dd>` : ''}
         </dl>
       </div>
       ${
@@ -4030,6 +4035,7 @@ ${String(s.contract_front_notes || '').trim() ? `<div style="border:2px solid #1
     ${line('Documento', r.customer_doc ? `${esc(docTypeOf(r.customer_doc_type))} ${esc(r.customer_doc)}` : '')}
     ${line('Domicilio', esc(r.customer_address || ''))}${r.customer_workplace ? line('Lugar de trabajo', esc(r.customer_workplace)) : ''}${r.customer_alt_contact ? line('Contacto alternativo', esc(r.customer_alt_contact)) : ''}
     ${line('Teléfono', esc(r.customer_phone || ''))}
+    ${r.customer_notes ? line('Notas del cliente', esc(r.customer_notes)) : ''}
     ${partiesOn() ? '' : line('Email', esc(r.customer_email || ''))}
     ${line('Fecha de nacimiento', fmtD(r.customer_birth_date))}
     ${partiesOn() ? '' : line('Licencia N°', esc(r.customer_license || ''))}
@@ -4614,7 +4620,8 @@ const CUSTOMER_FIELDS = [
   { name: 'guarantor_doc', label: 'Garante: documento', when: () => choferesMode() },
   { name: 'guarantor_phone', label: 'Garante: teléfono', when: () => choferesMode() },
   { name: 'guarantor_address', label: 'Garante: domicilio', when: () => choferesMode() },
-  { name: 'notes', label: 'Notas', type: 'textarea', full: true },
+  { name: 'notes', get label() { return custNotesOn() ? 'Notas del cliente (salen en la reserva, el contrato y la factura)' : 'Notas'; }, type: 'textarea', full: true },
+  { name: 'internal_notes', label: 'Notas internas (sólo las ve el equipo; no salen en ningún documento)', type: 'textarea', full: true, when: seesInternalNotes },
 ];
 
 const VEHICLE_FIELDS = [
@@ -5741,6 +5748,7 @@ on(/^\/config$/, async (view) => {
       { name: 'public_branding', label: 'Logo de la agencia y "N.º de reserva" en las páginas que ve el cliente (contrato para firmar y tarjeta) y en la pantalla de la reserva, y logo en el cierre de caja', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'hide_deductible', label: 'No mostrar la franquicia del seguro: la cobertura figura sólo con su nombre en la reserva, los mensajes al cliente y el contrato', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'hide_company_signature', label: 'Contrato sin el lugar para la firma de la empresa (firma sólo el cliente)', type: 'checkbox', full: true, when: () => !choferesMode() },
+      { name: 'customer_notes_docs', label: 'Notas del cliente: las notas de la ficha salen en la reserva, el contrato y la factura, y la ficha suma notas internas que sólo ven administrador y operador (no salen en ningún documento)', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'strict_contract', label: 'Controles estrictos del contrato: no se entrega el auto sin las fotos de la licencia y del documento, km, combustible, garantía y alquiler cobrados y la firma del cliente; y el contrato no se cierra mientras quede saldo sin cobrar', type: 'checkbox', full: true, when: () => !choferesMode() },
       // Cambios nuevos que la agencia prende el día que quiere (por ahora, sólo agencias con funciones en prueba).
       { name: 'move_confirm', label: 'Confirmar antes de cambiar un auto de sucursal, mostrando la placa, de dónde sale y a dónde va', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },

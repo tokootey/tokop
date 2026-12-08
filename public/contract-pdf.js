@@ -129,6 +129,7 @@ function buildContractPdf(r, photos = []) {
           ['Licencia N°', txt(r.customer_license), 'Vence', d(r.customer_license_expiry)],
         ]),
     ...(r.customer_workplace || r.customer_alt_contact ? [['Lugar de trabajo', txt(r.customer_workplace), 'Contacto alt.', txt(r.customer_alt_contact)]] : []),
+    ...(r.customer_notes ? [['Notas del cliente', { content: txt(r.customer_notes), colSpan: 3 }]] : []),
   ]);
   if (r.holder) {
     y = section('Titular del contrato', lastY() + gap);
