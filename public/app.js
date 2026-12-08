@@ -123,6 +123,8 @@ const pubLogo = (d) => (d.logo ? `<img src="${esc(d.logo)}" alt="${esc(d.company
 const pubCode = (d) => `${d.branded ? L('N.º de reserva ', 'Booking no. ') : ''}${esc(d.code)}`;
 // Ajuste invoice_naming: con el auto ya devuelto, el documento del contrato se llama Factura.
 const invoiceNaming = () => String(state.settings.invoice_naming) === '1';
+// Ajuste receivables: cerrar contratos con saldo (administrador) y pantalla Cuentas por cobrar (administrador y contable).
+const seesReceivables = () => settingOn('receivables') && !!state.user && ['admin', 'contable'].includes(state.user.role);
 const invoiced = (r) => invoiceNaming() && Boolean(r.contract && r.contract.in_at);
 const companySigns = () => String(state.settings.hide_company_signature) !== '1';
 const PERIOD_LABEL = { dia: ['día', 'días'], semana: ['semana', 'semanas'], mes: ['mes', 'meses'] };
@@ -1278,6 +1280,61 @@ function buildCashPdf(c, branchName) {
   doc.setFontSize(8).setTextColor(120).text(`Emitido el ${new Date().toLocaleString(locale())} por ${state.user.name}.`, M, 290);
   return { doc, filename: `caja-${c.date}.pdf` };
 }
+/** Cuentas por cobrar (ajuste receivables): contratos con el auto devuelto y saldo sin cobrar. El pago parcial se carga en la reserva. */
+function buildReceivablesPdf(f, branchName) {
+  const { jsPDF } = window.jspdf;
+  const doc = localizePdf(new jsPDF({ unit: 'mm', format: 'a4' }));
+  const M = 15;
+  const opts = localizeTable({
+    theme: 'grid',
+    startY: 32,
+    margin: { left: M, right: M },
+    styles: { fontSize: 9, cellPadding: 1.5, lineColor: [200, 200, 200], lineWidth: 0.2, textColor: [17, 17, 17] },
+    headStyles: { fillColor: [31, 41, 55], textColor: 255 },
+    columnStyles: { 5: { halign: 'right' }, 6: { halign: 'right' }, 7: { halign: 'right' } },
+    head: [['Devolución', 'Contrato', 'Cliente', 'Teléfono', 'Auto', 'Total', 'Cobrado', 'Saldo']],
+    body: [
+      ...f.rows.map((x) => [fmtD(x.in_at), x.number, x.customer_name, x.customer_phone || '', x.plate || '', money(x.total), money(x.paid), money(x.pending)]),
+      [{ content: 'Total adeudado', colSpan: 7, styles: { fontStyle: 'bold', halign: 'right' } }, { content: money(f.pending), styles: { fontStyle: 'bold' } }],
+    ],
+  });
+  doc.setFont('helvetica', 'bold').setFontSize(16).text(state.settings.company_name || '', M, 20);
+  doc.setFontSize(12).text('CUENTAS POR COBRAR', 210 - M, 19, { align: 'right' });
+  doc.setFont('helvetica', 'normal').setFontSize(10).text(`${fmtD(ymd(new Date()))} · ${branchName}`, 210 - M, 25, { align: 'right' });
+  if (typeof window.autoTable === 'function') window.autoTable(doc, opts);
+  else doc.autoTable(opts);
+  return { doc, filename: `cuentas-por-cobrar-${ymd(new Date())}.pdf` };
+}
+on(/^\/cobrar$/, async (view) => {
+  const f = await GET(`/receivables${branchQS()}`);
+  const branch = state.branch && state.branches.find((b) => String(b.id) === String(state.branch));
+  const off = f.rows.length ? '' : ' disabled';
+  view.innerHTML = `
+    <div class="page-head"><h1>Cuentas por cobrar</h1><div class="actions"><button class="btn" id="rec-csv"${off}>Exportar a Excel</button><button class="btn" id="rec-pdf"${off}>PDF</button></div></div>
+    <div class="chips"><span class="chip">Contratos con saldo: <b>${f.rows.length}</b></span><span class="chip on">Total adeudado: <b>${money(f.pending)}</b></span><span class="chip">${branch ? esc(branch.name) : 'Todas las sucursales'}</span></div>
+    ${
+      f.rows.length
+        ? `<div class="table-wrap"><table><thead><tr><th>Devolución</th><th>Contrato</th><th>Cliente</th><th>Auto</th><th>Estado</th><th class="right">Total</th><th class="right">Cobrado</th><th class="right">Saldo</th></tr></thead><tbody>
+        ${f.rows
+          .map(
+            (x) => `<tr class="click" data-href="#/reservas/${x.id}">
+              <td class="nowrap">${fmtDT(x.in_at)}</td><td class="nowrap"><b>${esc(x.number)}</b><br><small class="muted">${esc(x.code)}</small></td>
+              <td>${esc(x.customer_name)}<br><small class="muted nowrap">${esc(x.customer_phone || '')}</small></td><td><span class="plate">${esc(x.plate || '—')}</span></td>
+              <td>${x.closed_at ? '<span class="badge b-confirmada">Cerrado</span>' : '<span class="badge b-pendiente">Pendiente de cierre</span>'}</td>
+              <td class="right nowrap">${money(x.total)}</td><td class="right nowrap">${money(x.paid)}</td><td class="right nowrap"><b class="error">${money(x.pending)}</b></td></tr>`,
+          )
+          .join('')}</tbody></table></div>`
+        : '<div class="card muted">No hay contratos con saldo sin cobrar.</div>'
+    }
+    <p class="muted">Para cargar un pago, aunque sea una parte, tocá el renglón: se abre la reserva y se cobra ahí. Cuando el saldo llega a cero, el contrato sale de esta lista.</p>`;
+  $('#rec-csv').addEventListener('click', () => run(() => downloadCsv(`/receivables${branchQS()}`, `cuentas-por-cobrar-${ymd(new Date())}.csv`)));
+  $('#rec-pdf').addEventListener('click', () => {
+    if (!window.jspdf) return toast('No se pudo cargar el generador de PDF. Recargá la página e intentá de nuevo.', true);
+    const { doc, filename } = buildReceivablesPdf(f, branch ? branch.name : 'Todas las sucursales');
+    downloadBlob(doc.output('blob'), filename);
+  });
+}, 'reservas');
+
 /** Facturas del mes (ajuste invoice_naming): un renglón por contrato con el auto devuelto ese mes. */
 on(/^\/facturas$/, async (view) => {
   let month = ymd(new Date()).slice(0, 7);
@@ -2233,6 +2290,7 @@ on(/^\/mas$/, async (view) => {
       ${tile('#/reservas', 'Todas las reservas', 'Buscar, filtrar y ver las anteriores', ICON.list)}
       ${tile('#/alquileres', 'Alquileres activos', 'Los autos que están en la calle, con planilla para Excel', ICON.list, 'green')}
       ${tile('#/caja', 'Caja diaria', 'Los cobros del día por sucursal, con el PDF del cierre', ICON.money, 'green')}
+      ${seesReceivables() ? tile('#/cobrar', 'Cuentas por cobrar', 'Los contratos con saldo sin cobrar, con planilla para Excel y PDF', ICON.money, 'green') : ''}
       ${invoiceNaming() ? tile('#/facturas', 'Facturas del mes', 'Los contratos con el auto ya devuelto, con su total, lo cobrado y el saldo', ICON.list, 'green') : ''}
       ${isContable() ? '' : tile('#/reservas/completa', 'Reserva con más opciones', 'Adicionales, descuento, vuelo, otro lugar de devolución', ICON.plus)}
       ${tile('#/clientes', 'Clientes', 'Datos, licencia y sus reservas', ICON.user)}
@@ -2419,8 +2477,8 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           ? `<div class="card"><h2>Contrato ${esc(c.number)}${c.in_at && !c.closed_at ? ' <span class="badge b-pendiente">Pendiente de cierre</span>' : ''}</h2>
         ${
           c.in_at && !c.closed_at
-            ? `<div class="notice warn no-print">El auto ya volvió, pero el contrato quedó pendiente: <b>${esc(c.pending_note || 'sin motivo cargado')}</b>.${r.balance.pending > 0 ? ` Hay ${money(r.balance.pending)} sin cobrar: no se puede cerrar hasta resolverlo.` : ''}
-                <div class="actions" style="margin-top:8px"><button class="btn small" data-act="fine">Sumar un cargo</button>${r.balance.pending > 0 ? '' : '<button class="btn small primary" data-act="closeContract">Cerrar contrato</button>'}</div></div>`
+            ? `<div class="notice warn no-print">El auto ya volvió, pero el contrato quedó pendiente: <b>${esc(c.pending_note || 'sin motivo cargado')}</b>.${r.balance.pending > 0 ? ` Hay ${money(r.balance.pending)} sin cobrar${settingOn('receivables') && isAdmin() ? '.' : ': no se puede cerrar hasta resolverlo.'}` : ''}
+                <div class="actions" style="margin-top:8px"><button class="btn small" data-act="fine">Sumar un cargo</button>${r.balance.pending > 0 ? (settingOn('receivables') && isAdmin() ? '<button class="btn small" data-act="closeDebt">Cerrar con saldo pendiente</button>' : '') : '<button class="btn small primary" data-act="closeContract">Cerrar contrato</button>'}</div></div>`
             : ''
         }
         <dl class="info">
@@ -2818,6 +2876,11 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     },
     closeContract: async () => {
       await run(() => POST(`/reservations/${r.id}/close-contract`), 'Contrato cerrado');
+      reload();
+    },
+    closeDebt: async () => {
+      if (!(await confirmModal({ title: 'Cerrar con saldo pendiente', text: `El contrato se cierra con ${money(r.balance.pending)} sin cobrar. La deuda queda en Cuentas por cobrar y se puede seguir cobrando desde esta reserva.`, ok: 'Cerrar contrato' }))) return;
+      await run(() => POST(`/reservations/${r.id}/close-contract`, { with_debt: true }), 'Contrato cerrado con saldo pendiente');
       reload();
     },
     // Ajuste payment_tools: un cargo (Panapass, daños, gastos legales) se cobra de la garantía retenida.
@@ -5731,6 +5794,7 @@ on(/^\/config$/, async (view) => {
       { name: 'min_driver_age', label: 'Edad mínima del conductor', type: 'number' },
       { name: 'deductible_amount', label: 'Franquicia del seguro (vacío = la de la póliza)', type: 'number' },
       { name: 'pending_free', label: 'Las reservas sin confirmar no bloquean el auto (varias cotizaciones pueden pedir el mismo auto y fechas; al confirmarse una, las que ya no tienen auto se cancelan solas)', type: 'checkbox', full: true, when: () => !choferesMode() },
+      { name: 'receivables', label: 'Cuentas por cobrar: el administrador puede cerrar un contrato con saldo sin cobrar, y se suma la pantalla "Cuentas por cobrar" en Más (administrador y contable)', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'invoice_naming', label: 'Con el auto devuelto, el documento del contrato se llama "Factura", y se suma la pantalla "Facturas del mes" en Más', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'voucher_text', label: 'Texto propio del mensaje de confirmación por WhatsApp (vacío = el de Floty). Se completan solos: {nombre} {reserva} {estado} {retiro} {devolucion} {auto} {seguro} {total} {pagado} {saldo} {garantia} {empresa} {telefono} {cancelacion}', type: 'textarea', full: true, rows: 8, when: () => !choferesMode() },
       { name: 'precontract_short', label: 'Precontrato sin los bloques de entrega, devolución y estado del vehículo (salen recién en el contrato), con botón para descargarlo firmado al mandar el contrato', type: 'checkbox', full: true, when: () => !choferesMode() },

@@ -242,7 +242,8 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   router.post('/reservations/:id/checkin-preview', (req, res) => res.json(R.checkinPreview(db, req.params.id, req.body || {})));
   router.post('/reservations/:id/close-contract', (req, res) => {
     if (proOn(db)) R.requireHandover(db, req.params.id, 'devolucion');
-    res.json(R.closeContract(db, req.params.id, req.user.id));
+    const withDebt = Boolean((req.body || {}).with_debt) && req.user.role === 'admin' && getSettings(db).receivables === '1';
+    res.json(R.closeContract(db, req.params.id, req.user.id, withDebt));
   });
   // Funciones en prueba: el cobro entra en la caja de la sucursal del usuario, si tiene una asignada.
   router.post('/reservations/:id/payments', (req, res) => res.json(R.addPayment(db, req.params.id, proOn(db) && req.user.branch_id ? { ...req.body, branch_id: req.user.branch_id } : req.body, req.user.id)));
@@ -353,6 +354,35 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   });
 
   // --- Caja diaria: los cobros y devoluciones de un día, por sucursal ---
+  // Total final (con los cargos de la devolución y los sueltos) y lo cobrado de un contrato: lo usan Facturas del mes y Cuentas por cobrar.
+  const CONTRACT_MONEY = `COALESCE(k.final_total, r.total) + (SELECT COALESCE(SUM(x.amount), 0) FROM rental_charges x WHERE x.reservation_id = r.id) AS total,
+                (SELECT COALESCE(SUM(CASE WHEN p.kind = 'pago' THEN p.amount WHEN p.kind = 'devolucion' THEN -p.amount ELSE 0 END), 0) FROM payments p WHERE p.reservation_id = r.id) AS paid`;
+  // Cuentas por cobrar (ajuste receivables): contratos con el auto ya devuelto y saldo sin cobrar, de cualquier mes. Planilla con ?format=csv.
+  router.get('/receivables', (req, res) => {
+    if (getSettings(db).receivables !== '1' || !['admin', 'contable'].includes(req.user.role)) fail(403, 'Tu usuario no tiene permiso para eso');
+    const branch = branchOf(req);
+    const cents = (n) => Math.round(n * 100) / 100;
+    const rows = db
+      .prepare(
+        `SELECT r.id, r.code, k.number, k.in_at, k.closed_at, c.full_name AS customer_name, c.phone AS customer_phone, v.plate,
+                ${CONTRACT_MONEY}
+         FROM contracts k JOIN reservations r ON r.id = k.reservation_id JOIN customers c ON c.id = r.customer_id LEFT JOIN vehicles v ON v.id = r.vehicle_id
+         WHERE k.in_at IS NOT NULL ${branch ? 'AND COALESCE(r.return_branch_id, r.pickup_branch_id) = ?' : ''}
+         ORDER BY k.in_at, k.id`,
+      )
+      .all(...(branch ? [branch] : []))
+      .map((x) => ({ ...x, total: cents(x.total), paid: cents(x.paid), pending: cents(x.total - x.paid) }))
+      .filter((x) => x.pending > 0.005);
+    if (req.query.format !== 'csv') return res.json({ rows, pending: cents(rows.reduce((a, x) => a + x.pending, 0)) });
+    const n = (v) => (req.query.sep === ';' ? String(v.toFixed(2)).replace('.', ',') : v.toFixed(2));
+    res.type('text/csv').send(
+      toCsv(
+        ['Devolución', 'Contrato', 'Referencia', 'Cliente', 'Teléfono', 'Placa', 'Estado', 'Total', 'Cobrado', 'Saldo'],
+        rows.map((x) => [dmy(x.in_at), x.number, x.code, x.customer_name, x.customer_phone || '', x.plate || '', x.closed_at ? 'Cerrado' : 'Pendiente de cierre', n(x.total), n(x.paid), n(x.pending)]),
+        req.query.sep === ';' ? ';' : ',',
+      ),
+    );
+  });
   // Facturas del mes: los contratos con el auto devuelto ese mes, con su total final (cargos incluidos), lo cobrado y el saldo.
   router.get('/closed-contracts', (req, res) => {
     const month = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? req.query.month : nowLocal().slice(0, 7);
@@ -361,8 +391,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     const rows = db
       .prepare(
         `SELECT r.id, r.code, k.number, k.in_at, k.closed_at, c.full_name AS customer_name, v.plate,
-                COALESCE(k.final_total, r.total) + (SELECT COALESCE(SUM(x.amount), 0) FROM rental_charges x WHERE x.reservation_id = r.id) AS total,
-                (SELECT COALESCE(SUM(CASE WHEN p.kind = 'pago' THEN p.amount WHEN p.kind = 'devolucion' THEN -p.amount ELSE 0 END), 0) FROM payments p WHERE p.reservation_id = r.id) AS paid
+                ${CONTRACT_MONEY}
          FROM contracts k JOIN reservations r ON r.id = k.reservation_id JOIN customers c ON c.id = r.customer_id LEFT JOIN vehicles v ON v.id = r.vehicle_id
          WHERE substr(k.in_at, 1, 7) = ? ${branch ? 'AND COALESCE(r.return_branch_id, r.pickup_branch_id) = ?' : ''}
          ORDER BY k.in_at, k.id`,
