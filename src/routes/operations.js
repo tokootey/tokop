@@ -230,6 +230,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   router.post('/reservations/:id/parties', (req, res) => res.json(R.setParties(db, req.params.id, req.body || {}, req.user.id)));
   router.post('/reservations/:id/note', (req, res) => res.json(R.addNote(db, req.params.id, req.body, req.user.id)));
   router.post('/reservations/:id/extend', (req, res) => res.json(R.extendReservation(db, req.params.id, req.body || {}, req.user.id)));
+  router.post('/reservations/:id/places', (req, res) => res.json(R.changePlaces(db, req.params.id, req.body || {}, req.user.id)));
   router.get('/reservations/:id/move-options', (req, res) => res.json(R.moveOptions(db, req.params.id)));
   router.post('/reservations/:id/swap', (req, res) => res.json(R.swapVehicles(db, req.params.id, req.body.reservation_id, req.user.id)));
   router.post('/reservations/:id/assign', (req, res) => res.json(R.assignVehicle(db, req.params.id, req.body.vehicle_id, req.user.id)));

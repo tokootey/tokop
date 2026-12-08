@@ -5,6 +5,24 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { start, at } = require('./etapa2-helper');
 
+test('con el contrato hecho se cambian el lugar de retiro y el de devolución, sin tocar el precio', async () => {
+  const app = await start();
+  try {
+    const call = await app.as('operador');
+    const places = (r, body) => call('POST', `/api/reservations/${r.id}/places`, body);
+    const r = app.rent();
+    assert.equal((await places(r, { pickup_branch_id: 1, return_branch_id: 1 })).status, 400); // los mismos
+    assert.equal((await places(r, { pickup_branch_id: 2, return_branch_id: 99 })).status, 400); // sucursal inexistente
+    const moved = (await places(r, { pickup_branch_id: '2', return_branch_id: '2' })).data;
+    assert.deepEqual([moved.pickup_branch_name, moved.return_branch_name, moved.total, moved.status], ['Centro', 'Centro', r.total, 'en_curso']);
+    assert.match(moved.log.at(-1).detail, /Tocumen → Centro/);
+    // Antes de entregar no va por acá: se modifica la reserva.
+    assert.equal((await places(app.reserve({ category_id: 2, vehicle_id: 3 }), { pickup_branch_id: 2, return_branch_id: 2 })).status, 409);
+  } finally {
+    app.close();
+  }
+});
+
 test('extender un alquiler en curso: suma los días nuevos y no pisa otra reserva del mismo auto', async () => {
   const app = await start();
   try {

@@ -546,6 +546,23 @@ function extendReservation(db, id, input, userId) {
   return updated;
 }
 
+/** Cambia el lugar de retiro y de devolución de un alquiler en curso (el contrato ya está hecho). No toca el precio. */
+function changePlaces(db, id, input, userId) {
+  const r = getReservation(db, id);
+  if (!r) fail(404, 'Reserva inexistente');
+  if (r.status !== 'en_curso') fail(409, 'Solo se cambian los lugares de un alquiler en curso');
+  const branch = (v) => db.prepare('SELECT id, name FROM branches WHERE id = ? AND active = 1').get(Number(v));
+  const pickup = branch(input.pickup_branch_id);
+  const back = branch(input.return_branch_id);
+  if (!pickup || !back) fail(400, 'Elegí el lugar de retiro y el de devolución');
+  if (pickup.id === r.pickup_branch_id && back.id === r.return_branch_id) fail(400, 'Elegí un lugar distinto del actual');
+  db.prepare('UPDATE reservations SET pickup_branch_id = ?, return_branch_id = ?, updated_at = ? WHERE id = ?').run(pickup.id, back.id, nowLocal(), r.id);
+  log(db, r.id, userId, 'lugares_cambiados', `Retiro: ${r.pickup_branch_name || '—'} → ${pickup.name} · Devolución: ${r.return_branch_name || '—'} → ${back.name}`);
+  const updated = getReservation(db, r.id);
+  emit(db, 'reservation.updated', publicView(updated));
+  return updated;
+}
+
 /** ¿Se puede entregar? Lo comprueba la entrega y también la pre-entrega, para no enterarse recién cuando firma el cliente. */
 // Sin estos datos del cliente no se entrega el vehículo (ni se guarda la pre-entrega).
 const CUSTOMER_REQUIRED = [
@@ -885,6 +902,7 @@ module.exports = {
   moveOptions,
   setParties,
   extendReservation,
+  changePlaces,
   addNote,
   checkoutCheck,
   requireHandover,

@@ -2321,6 +2321,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     more.push('<button data-act="edit">Modificar fechas o datos</button>');
   }
   if (r.status === 'en_curso' && !r.periods.length) more.push('<button data-act="extend">Extender el alquiler</button>');
+  if (r.status === 'en_curso') more.push('<button data-act="places">Cambiar lugar de retiro o devolución</button>');
   if (r.status === 'en_curso' && !choferesMode()) more.push('<button data-act="fine">Sumar un cargo o recargo</button>');
   if (partiesOn() && ['pendiente', 'confirmada', 'en_curso'].includes(r.status)) more.push('<button data-act="parties">Titular y conductores adicionales</button>');
   const hotelOpen = ['pendiente', 'confirmada', 'en_curso'].includes(r.status);
@@ -2735,6 +2736,23 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         async (d) => {
           const x = await POST(`/reservations/${r.id}/extend`, d);
           toast(`${x.return_at < r.return_at ? 'Devolución corregida: ahora es' : 'Alquiler extendido hasta'} el ${x.return_at.slice(8, 10)}/${x.return_at.slice(5, 7)} a las ${x.return_at.slice(11, 16)}. Total: ${money(x.total)}`);
+          reload();
+        },
+      ),
+    places: () =>
+      openModal(
+        `Cambiar lugares de ${r.code}`,
+        `<p class="muted">El contrato pasa a mostrar los lugares nuevos. El precio no cambia: si corresponde un cargo, sumalo con "Sumar un cargo o recargo".</p>${formHtml(
+          [
+            { name: 'pickup_branch_id', label: 'Lugar de retiro', type: 'select', options: branchOptions, required: true },
+            { name: 'return_branch_id', label: 'Lugar de devolución', type: 'select', options: branchOptions, required: true },
+          ],
+          r,
+          'Cambiar',
+        )}`,
+        async (d) => {
+          await POST(`/reservations/${r.id}/places`, d);
+          toast('Lugares cambiados');
           reload();
         },
       ),
@@ -3379,6 +3397,7 @@ const LOG_LABEL = {
   entregado: 'Auto entregado',
   devuelto: 'Auto devuelto',
   extendida: 'Alquiler extendido',
+  lugares_cambiados: 'Lugar de retiro o devolución cambiado',
   nota: 'Nota',
   titular_conductores: 'Titular y conductores',
   contrato_pendiente: 'Contrato pendiente de cierre',
