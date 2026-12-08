@@ -26,7 +26,7 @@ function getReservation(db, id) {
   const r = db
     .prepare(
       `SELECT r.*, c.full_name AS customer_name, c.doc_number AS customer_doc, c.email AS customer_email, c.phone AS customer_phone,
-              c.doc_type AS customer_doc_type, c.address AS customer_address, c.birth_date AS customer_birth_date,
+              c.doc_type AS customer_doc_type, c.address AS customer_address, c.birth_date AS customer_birth_date, c.notes AS customer_notes,
               c.license_number AS customer_license, c.license_expiry AS customer_license_expiry, c.license_class AS customer_license_class,
               c.work_apps AS customer_work_apps, c.workplace AS customer_workplace, c.alt_contact AS customer_alt_contact, c.guarantor_name, c.guarantor_doc, c.guarantor_phone, c.guarantor_address,
               cat.code AS category_code, cat.name AS category_name, cat.km_per_day AS category_km_per_day, cat.extra_km_rate AS category_extra_km_rate, cat.km_per_period AS category_km_per_period,
@@ -43,6 +43,7 @@ function getReservation(db, id) {
     )
     .get(Number(id) || 0, String(id));
   if (!r) return null;
+  if (getSettings(db).customer_notes_docs !== '1') r.customer_notes = null;
   r.pricing = r.pricing ? JSON.parse(r.pricing) : null;
   r.hotel = r.hotel ? JSON.parse(r.hotel) : null;
   r.holder = r.holder ? JSON.parse(r.holder) : null;

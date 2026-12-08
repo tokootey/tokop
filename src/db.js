@@ -615,6 +615,7 @@ const DEFAULT_SETTINGS = {
   neo_host: '',
   neo_client_id: '',
   neo_client_secret: '',
+  customer_notes_docs: '0', // '1': las notas de la ficha del cliente salen en la reserva, el contrato y la factura, y la ficha suma notas internas (sólo administrador y operador)
   express_requires_payment: '0', // '1': la entrega express (pre-entrega) sólo se hace con la reserva paga
   chat_hotel: '0', // '1': el link de reservas ofrece llevar el auto al hotel del cliente
   chat_faq: '',
@@ -728,6 +729,7 @@ function migrate(db) {
   for (const col of ['holder', 'drivers']) if (!has('reservations', col)) db.exec(`ALTER TABLE reservations ADD COLUMN ${col} TEXT`);
   // Cliente bloqueado: con motivo cargado no se le toman reservas (vacío = no está bloqueado).
   if (!has('customers', 'blocked_reason')) db.exec('ALTER TABLE customers ADD COLUMN blocked_reason TEXT');
+  if (!has('customers', 'internal_notes')) db.exec('ALTER TABLE customers ADD COLUMN internal_notes TEXT'); // notas del equipo: nunca salen en documentos (ajuste customer_notes_docs)
   for (const col of ['workplace', 'alt_contact']) if (!has('customers', col)) db.exec(`ALTER TABLE customers ADD COLUMN ${col} TEXT`);
   if (!has('payments', 'notes')) db.exec('ALTER TABLE payments ADD COLUMN notes TEXT');
   // Sucursal donde se cobró (caja diaria). En los pagos viejos queda vacía: cuenta la sucursal de retiro.

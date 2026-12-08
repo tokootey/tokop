@@ -146,7 +146,8 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   router.get('/reservations/:id', (req, res) => {
     const r = R.getReservation(db, req.params.id);
     if (!r) fail(404, 'Reserva inexistente');
-    res.json({ ...r, invoices: invoicing.listInvoices(db, r.id), signature: delivery.stateOf(db, r) });
+    const internal = db.prepare('SELECT internal_notes FROM customers WHERE id = ?').get(r.customer_id);
+    res.json({ ...r, customer_internal_notes: (internal && internal.internal_notes) || null, invoices: invoicing.listInvoices(db, r.id), signature: delivery.stateOf(db, r) });
   });
 
   // --- Factura electrónica (sólo prueba) ---
