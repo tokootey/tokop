@@ -574,6 +574,11 @@ const DEFAULT_SETTINGS = {
   strict_contract: '0', // '1': no se entrega ni se cierra un contrato si falta algo (delivery.js: requireOpen, requireClose)
   move_confirm: '0', // '1': antes de cambiar un auto de sucursal se confirma, con la placa, de dónde sale y a dónde va
   driver_charges: '0', // '1': al quitar un conductor adicional se quita su cargo, y un administrador edita los cargos hasta el cierre del contrato
+  title_by_stage: '0', // '1': el título de la reserva dice Reserva, Contrato o Factura según en qué etapa está
+  driver_birth_date: '0', // '1': los conductores adicionales llevan fecha de nacimiento (reserva y contrato)
+  plate_search: '0', // '1': en la entrega y la pre-entrega hay un campo para buscar el auto escribiendo la placa
+  aux_assign: '0', // '1': el auxiliar le asigna la placa a la reserva desde "Fotos y km", para cargar km y combustible
+  aux_send_photos: '0', // '1': el auxiliar le manda al cliente el link de las fotos por WhatsApp
   receivables: '0', // '1': el administrador cierra contratos con saldo sin cobrar, y hay una pantalla Cuentas por cobrar (administrador y contable)
   invoice_filters: '0', // '1': Facturas del mes con filtro por estado y orden por fecha o por número
   quick_return: '0', // '1': botón "Recibir sin inspección": el auto vuelve y el km, el combustible y las fotos se cargan después; el contrato sigue abierto

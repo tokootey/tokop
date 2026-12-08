@@ -417,7 +417,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
       .all();
     const reservations = db
       .prepare(
-        `SELECT r.id, r.code, r.status, r.source, r.pickup_at, r.return_at, r.total, r.vehicle_id, r.category_id, r.pickup_branch_id, r.return_branch_id, cat.code AS category_code, c.full_name AS customer_name
+        `SELECT r.id, r.code, r.status, r.source, r.pickup_at, r.return_at, r.total, r.vehicle_id, r.category_id, r.pickup_branch_id, r.return_branch_id, cat.code AS category_code, c.full_name AS customer_name, c.phone AS customer_phone
          FROM reservations r JOIN customers c ON c.id = r.customer_id JOIN categories cat ON cat.id = r.category_id
          WHERE r.status IN (${[...BLOCKING, 'finalizada'].map((s) => `'${s}'`).join(',')}) AND r.pickup_at < ? AND r.return_at > ?
          ORDER BY r.pickup_at`,

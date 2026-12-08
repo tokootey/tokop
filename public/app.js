@@ -24,7 +24,10 @@ const validPhone = (s) => !s || (/^[+\d\s().-]+$/.test(s) && String(s).replace(/
 const phoneHint = () => state.settings.phone_hint || '+00 000 000 000';
 const phoneError = () => `Tiene que ser un número con código de país, por ejemplo ${phoneHint()}.`;
 // Una fecha que ya pasó (con 5 minutos de margen): se avisa antes de guardar.
-const isPast = (d) => d < new Date(Date.now() - 5 * 60000);
+// Se mide contra cuándo se abrió el formulario: quien tarda unos minutos en cargar la reserva no dejó el retiro "en el pasado".
+// Tope de una hora por si el formulario queda abierto de un día para el otro.
+let formOpenedAt = Date.now();
+const isPast = (d) => d < new Date(Math.max(formOpenedAt, Date.now() - 3600000) - 5 * 60000);
 const money = (n) => {
   const cur = state.settings.currency || 'ARS';
   try {
@@ -126,6 +129,8 @@ const invoiceNaming = () => String(state.settings.invoice_naming) === '1';
 // Ajuste receivables: cerrar contratos con saldo (administrador) y pantalla Cuentas por cobrar (administrador y contable).
 const seesReceivables = () => settingOn('receivables') && !!state.user && ['admin', 'contable'].includes(state.user.role);
 const invoiced = (r) => invoiceNaming() && Boolean(r.contract && r.contract.in_at);
+// Ajuste title_by_stage: la pantalla se titula con lo que es hoy (reserva, contrato o factura) y su número.
+const stageTitle = (r) => (r.contract ? `<small class="muted" style="font-size:.55em;font-weight:600;display:block">Reserva ${esc(r.code)}</small>${invoiced(r) ? 'Factura' : 'Contrato'} ${esc(r.contract.number)}` : `Reserva ${esc(r.code)}`);
 const companySigns = () => String(state.settings.hide_company_signature) !== '1';
 const PERIOD_LABEL = { dia: ['día', 'días'], semana: ['semana', 'semanas'], mes: ['mes', 'meses'] };
 const periodWord = (n = 1) => (PERIOD_LABEL[state.settings.rent_period] || PERIOD_LABEL.semana)[Number(n) === 1 ? 0 : 1];
@@ -956,7 +961,12 @@ const auxSaveReading = (v, d) => {
 
 /** Lo que hace el auxiliar con un alquiler: ver y sumar fotos de entrega y devolución, y cargar km y combustible. */
 async function auxTrip(r) {
-  const [files, v] = await Promise.all([GET(`/reservations/${r.id}/files`), r.vehicle_id ? GET(`/vehicles/${r.vehicle_id}`) : null]);
+  const canAssign = settingOn('aux_assign') && ['pendiente', 'confirmada'].includes(r.status);
+  const [files, v, free] = await Promise.all([GET(`/reservations/${r.id}/files`), r.vehicle_id ? GET(`/vehicles/${r.vehicle_id}`) : null, canAssign ? GET(`/reservations/${r.id}/available-vehicles`) : []]);
+  // Ajuste aux_assign: los autos libres que hoy están en la playa, más el que ya tiene puesto.
+  const plates = free.filter((x) => x.status !== 'alquilado' && x.id !== r.vehicle_id).map((x) => [x.id, `${x.plate} · ${x.brand} ${x.model}`]);
+  if (v) plates.unshift([v.id, `${v.plate} · ${v.brand} ${v.model}`]);
+  const canSend = settingOn('aux_send_photos') && files.some((f) => f.mime.startsWith('image/'));
   const thumbs = (stage) => {
     const list = files.filter((f) => f.stage === stage);
     return `<h3 style="margin-top:12px">${STAGE_LABEL[stage]} <small class="muted">(${list.length})</small></h3>
@@ -970,15 +980,17 @@ async function auxTrip(r) {
     `${r.code} · ${v ? v.plate : 'sin auto asignado'}`,
     `<p class="muted">${esc(r.customer_name)} · ${fmtDT(r.pickup_at)} → ${fmtDT(r.return_at)}</p>
      ${thumbs('entrega')}${thumbs('devolucion')}
+     ${canSend ? (r.customer_phone ? `<p style="margin-top:12px"><button class="btn wa" type="button" id="aux-send-photos">${WA_ICON}<span>Mandar las fotos al cliente</span></button></p>` : '<p class="muted" style="margin-top:12px">El cliente no tiene teléfono cargado: las fotos se las manda la oficina.</p>') : ''}
      ${formHtml(
        [
+         ...(canAssign ? [{ name: 'assign_plate', label: v ? 'Placa' : 'Placa (elegí el auto para cargar el km y el combustible)', type: 'select', options: plates, full: true }] : []),
          { name: 'stage', label: 'Las fotos nuevas son de', type: 'select', options: [['entrega', 'La entrega'], ['devolucion', 'La devolución']], required: true },
          { name: 'fotos', label: 'Fotos del auto (frente, laterales, cola, interior, tablero con km y combustible)', type: 'photos' },
          ...(v ? auxReadingFields(v) : []),
          { name: 'note', label: 'Notas (queda en el historial de la reserva)', type: 'textarea', full: true, rows: 2 },
        ],
        // El km y el combustible no vienen puestos: los carga quien tiene el auto delante.
-       { stage: r.status === 'en_curso' ? 'devolucion' : 'entrega', ...(v || {}), km: '', fuel: '' },
+       { stage: r.status === 'en_curso' ? 'devolucion' : 'entrega', ...(v || {}), km: '', fuel: '', assign_plate: r.vehicle_id || '' },
      )}`,
     async (d, form) => {
       // Funciones en prueba: al recibir el auto las fotos no son obligatorias; el km y el combustible sí.
@@ -994,6 +1006,24 @@ async function auxTrip(r) {
       route();
     },
   );
+  // Elegir la placa la asigna en el momento y vuelve a abrir la ventana, ya con los campos de km y combustible de ese auto.
+  $('#modal-body [name=assign_plate]')?.addEventListener('change', (e) =>
+    run(async () => {
+      if (!e.target.value) return;
+      const done = await POST(`/reservations/${r.id}/assign`, { vehicle_id: Number(e.target.value) });
+      toast(`Placa ${done.vehicle_plate} asignada`);
+      await auxTrip({ ...r, vehicle_id: done.vehicle_id, vehicle_plate: done.vehicle_plate });
+    }),
+  );
+  $('#aux-send-photos')?.addEventListener('click', () => {
+    const tab = window.open('', '_blank'); // se abre antes de pedir el link: después del pedido el navegador la bloquea
+    run(async () => {
+      const s = await POST(`/reservations/${r.id}/photos-link`);
+      const url = waText(r, `${L('Hola', 'Hi')} ${String(r.customer_name || '').split(' ')[0]}! ${L('Fotos del auto', 'Car photos')}${r.vehicle_plate ? ` ${r.vehicle_plate}` : ''}: ${clientLink('fotos', s.photos_token)}`);
+      if (tab) tab.location = url;
+      else location.href = url;
+    });
+  });
   $$('#modal-body [data-thumb]').forEach((el) =>
     fileUrl(Number(el.dataset.thumb))
       .then((u) => {
@@ -1545,6 +1575,7 @@ on(/^\/reservas\/completa(?:\?(.*))?$/, async (view, query) => {
       </div>
     </form>`;
   const form = $('#new-res');
+  formOpenedAt = Date.now();
   const pb = form.pickup_branch_id;
   if (state.branch && [...pb.options].some((o) => Number(o.value) === state.branch)) pb.value = state.branch;
   if (preVehicle && preVehicle.branch_id && branchOptions().some(([id]) => id === preVehicle.branch_id)) pb.value = preVehicle.branch_id;
@@ -2040,6 +2071,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       </div>
     </form>`;
   const form = $('#qr', view);
+  formOpenedAt = Date.now();
   const set = () => {
     form.from.value = localISO(from);
     form.to.value = localISO(to);
@@ -2421,7 +2453,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
 
   view.innerHTML = `
     <div class="page-head">
-      <div><h1>${String(state.settings.public_branding) === '1' ? '<small class="muted" style="font-size:.55em;font-weight:600;display:block">N.º de reserva</small>' : ''}${esc(r.code)} ${badge(r.status)}${sourceBadge(r.source)}</h1>
+      <div><h1>${settingOn('title_by_stage') ? stageTitle(r) : `${String(state.settings.public_branding) === '1' ? '<small class="muted" style="font-size:.55em;font-weight:600;display:block">N.º de reserva</small>' : ''}${esc(r.code)}`} ${badge(r.status)}${sourceBadge(r.source)}</h1>
       ${r.external_id ? `<small class="muted">Id en cotizador: ${esc(r.external_id)}</small>` : ''}</div>
       <div class="actions no-print">${actions.join('')}</div>
     </div>
@@ -2503,7 +2535,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           ? `<div class="card"><h2>Titular y conductores</h2><dl class="info">
           ${r.holder ? `<dt>Titular del contrato</dt><dd>${esc(r.holder.full_name)} · ${esc([r.holder.doc_type, r.holder.doc_number].filter(Boolean).join(' '))}</dd>` : ''}
           ${r.customer_no_drive ? '<dt>Cliente</dt><dd>No maneja: es el titular de la reserva</dd>' : ''}
-          ${(r.drivers || []).map((x, i) => `<dt>${r.customer_no_drive ? 'Conductor' : 'Conductor adicional'} ${i + 1}</dt><dd>${esc(x.full_name)} · ${esc([x.doc_type, x.doc_number].filter(Boolean).join(' '))}${x.license_number ? ` · licencia ${esc(x.license_number)}` : ''}</dd>`).join('')}
+          ${(r.drivers || []).map((x, i) => `<dt>${r.customer_no_drive ? 'Conductor' : 'Conductor adicional'} ${i + 1}</dt><dd>${esc(x.full_name)} · ${esc([x.doc_type, x.doc_number].filter(Boolean).join(' '))}${x.license_number ? ` · licencia ${esc(x.license_number)}` : ''}${x.birth_date ? ` · nació el ${fmtD(x.birth_date)}` : ''}</dd>`).join('')}
         </dl></div>`
           : ''
       }
@@ -2654,6 +2686,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         `Entrega · ${r.code}`,
         formHtml(
           [
+            ...plateSearchField(),
             { name: 'vehicle_id', label: 'Vehículo', type: 'select', options: vOpts, required: true, full: true },
             ...licenseFields(r),
             { name: 'out_at', label: 'Fecha y hora de salida', type: 'datetime-local', required: true },
@@ -2678,6 +2711,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         },
       );
       const sel = $('#modal-body [name=vehicle_id]');
+      plateSearch(list);
       sel.addEventListener('change', () => {
         const v = list.find((x) => x.id === Number(sel.value));
         if (v && v.km !== '') $('#modal-body [name=out_km]').value = v.km;
@@ -2696,6 +2730,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         `Pre-entrega · ${r.code}`,
         formHtml(
           [
+            ...plateSearchField(),
             { name: 'vehicle_id', label: 'Vehículo', type: 'select', options: list.map((v) => [v.id, `${v.plate} · ${v.brand} ${v.model}${v.km !== '' ? ` · ${v.km} km` : ''}`]), required: true, full: true },
             { name: 'left_place', label: 'Dónde queda el auto (el cliente lo ve recién al firmar)', required: true, full: true },
             ...licenseFields(r),
@@ -2720,6 +2755,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         },
       );
       const sel = $('#modal-body [name=vehicle_id]');
+      plateSearch(list);
       sel.addEventListener('change', () => {
         const v = list.find((x) => x.id === Number(sel.value));
         if (v && v.km !== '') $('#modal-body [name=out_km]').value = v.km;
@@ -2830,6 +2866,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
             { name: 'doc_number', label: 'Documento' },
             { name: 'license_number', label: 'Licencia N°' },
             { name: 'license_expiry', label: 'Vencimiento de la licencia', type: 'date' },
+            { name: 'birth_date', label: 'Fecha de nacimiento', type: 'date', when: () => settingOn('driver_birth_date') },
             { name: 'charge', label: 'Cobrar el conductor adicional', type: 'checkbox' },
             { name: 'amount', label: 'Importe a cobrar (solo si está marcado)', type: 'number' },
           ],
@@ -2859,6 +2896,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           { name: `d${i}_doc_number`, label: 'Documento' },
           { name: `d${i}_license_number`, label: 'Licencia N°' },
           { name: `d${i}_license_expiry`, label: 'Vencimiento de la licencia', type: 'date' },
+          { name: `d${i}_birth_date`, label: 'Fecha de nacimiento', type: 'date', when: () => settingOn('driver_birth_date') },
         ]),
       ];
       const values = Object.fromEntries([
@@ -3545,6 +3583,31 @@ async function deliverable(r) {
   return list;
 }
 
+/** Ajuste plate_search: arriba de la lista de autos, un campo para escribir la placa; la lista se achica a los que coinciden. */
+const plateSearchField = () =>
+  settingOn('plate_search')
+    ? [{ type: 'html', html: '<label class="full">Buscar por placa<input id="plate-find" autocomplete="off" placeholder="Escribí la placa"/><small class="field-error hidden" id="plate-none">No hay un auto libre con esa placa.</small></label>' }]
+    : [];
+function plateSearch(list) {
+  const box = $('#modal-body #plate-find');
+  const sel = $('#modal-body [name=vehicle_id]');
+  if (!box) return;
+  const norm = (s) => String(s).replace(/[^a-z0-9]/gi, '').toUpperCase();
+  box.addEventListener('input', () => {
+    const q = norm(box.value);
+    const hits = [...sel.options].filter((o) => {
+      const v = list.find((x) => x.id === Number(o.value));
+      o.hidden = Boolean(q) && !(v && norm(v.plate).includes(q));
+      return !o.hidden;
+    });
+    $('#plate-none').classList.toggle('hidden', hits.length > 0);
+    if (hits.length && sel.selectedOptions[0].hidden) {
+      sel.value = hits[0].value;
+      sel.dispatchEvent(new Event('change'));
+    }
+  });
+}
+
 /** Controles estrictos: si falta algo para abrir el contrato (pagos, garantía, documentos, firma), lo dice y no abre la ventana de entrega. */
 async function openBlocked(r, query = '') {
   if (!strictOn()) return false;
@@ -4113,7 +4176,7 @@ ${String(s.contract_front_notes || '').trim() ? `<div style="border:2px solid #1
           ? r.drivers
               .map(
                 (x, i) => `<h2>${r.customer_no_drive ? 'Conductor' : 'Conductor adicional'}${r.drivers.length > 1 ? ` ${i + 1}` : ''}</h2><table>
-    ${line('Nombre y apellido', esc(x.full_name))}${line('Documento', esc([x.doc_type, x.doc_number].filter(Boolean).join(' ')))}${line('Licencia N° / vence', esc([x.license_number, x.license_expiry && fmtD(x.license_expiry)].filter(Boolean).join(' · ')))}
+    ${line('Nombre y apellido', esc(x.full_name))}${line('Documento', esc([x.doc_type, x.doc_number].filter(Boolean).join(' ')))}${line('Licencia N° / vence', esc([x.license_number, x.license_expiry && fmtD(x.license_expiry)].filter(Boolean).join(' · ')))}${x.birth_date ? line('Fecha de nacimiento', fmtD(x.birth_date)) : ''}
   </table>`,
               )
               .join('')
@@ -5794,6 +5857,11 @@ on(/^\/config$/, async (view) => {
       { name: 'min_driver_age', label: 'Edad mínima del conductor', type: 'number' },
       { name: 'deductible_amount', label: 'Franquicia del seguro (vacío = la de la póliza)', type: 'number' },
       { name: 'pending_free', label: 'Las reservas sin confirmar no bloquean el auto (varias cotizaciones pueden pedir el mismo auto y fechas; al confirmarse una, las que ya no tienen auto se cancelan solas)', type: 'checkbox', full: true, when: () => !choferesMode() },
+      { name: 'title_by_stage', label: 'Título según la etapa: la pantalla de la reserva dice "Reserva", "Contrato" (con el auto entregado) o "Factura" (con el auto devuelto, si usás ese nombre), con su número', type: 'checkbox', full: true, when: () => !choferesMode() },
+      { name: 'driver_birth_date', label: 'Fecha de nacimiento de los conductores adicionales: se carga con cada conductor y sale en la reserva y el contrato', type: 'checkbox', full: true, when: () => !choferesMode() },
+      { name: 'plate_search', label: 'Buscar por placa: en la entrega y la pre-entrega hay un campo para escribir la placa del auto', type: 'checkbox', full: true, when: () => !choferesMode() },
+      { name: 'aux_assign', label: 'El auxiliar asigna la placa: en "Fotos y km" elige un auto libre de la categoría reservada, y así puede cargar km y combustible antes de la entrega', type: 'checkbox', full: true, when: () => !choferesMode() },
+      { name: 'aux_send_photos', label: 'El auxiliar manda las fotos: en "Fotos y km" tiene un botón que abre WhatsApp con el link de las fotos del auto para el cliente', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'receivables', label: 'Cuentas por cobrar: el administrador puede cerrar un contrato con saldo sin cobrar, y se suma la pantalla "Cuentas por cobrar" en Más (administrador y contable)', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'invoice_naming', label: 'Con el auto devuelto, el documento del contrato se llama "Factura", y se suma la pantalla "Facturas del mes" en Más', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'voucher_text', label: 'Texto propio del mensaje de confirmación por WhatsApp (vacío = el de Floty). Se completan solos: {nombre} {reserva} {estado} {retiro} {devolucion} {auto} {seguro} {total} {pagado} {saldo} {garantia} {empresa} {telefono} {cancelacion}', type: 'textarea', full: true, rows: 8, when: () => !choferesMode() },

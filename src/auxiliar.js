@@ -26,6 +26,13 @@ const SHOP = [
   ['POST', /^\/maintenance$/],
   ['PUT', /^\/maintenance\/\d+$/],
 ];
+// Ajuste aux_assign: le pone la placa a una reserva (un auto libre de su misma categoría) para cargarle km y combustible.
+const ASSIGN = [
+  ['GET', /^\/reservations\/\d+\/available-vehicles$/],
+  ['POST', /^\/reservations\/\d+\/assign$/],
+];
+// Ajuste aux_send_photos: pide el link de las fotos del auto para mandárselo al cliente.
+const PHOTOS_LINK = [['POST', /^\/reservations\/\d+\/photos-link$/]];
 const SHOP_FIELDS = ['vehicle_id', 'kind', 'description', 'start_date', 'end_date', 'km', 'status'];
 const PHOTO_STAGES = ['entrega', 'devolucion'];
 // De un auto solo cambia dónde está y cómo está.
@@ -45,7 +52,16 @@ function auxiliarGuard(db) {
     const deny = () => next(new HttpError(403, 'Tu usuario no tiene permiso para eso'));
     const is = (list) => list.some(([method, path]) => method === req.method && path.test(req.path));
     const shop = proOn(db) && is(SHOP);
-    if (!is(ALLOWED) && !shop) return deny();
+    const assign = getSetting(db, 'aux_assign') === '1' && is(ASSIGN);
+    const photosLink = getSetting(db, 'aux_send_photos') === '1' && is(PHOTOS_LINK);
+    if (!is(ALLOWED) && !shop && !assign && !photosLink) return deny();
+    const assigning = assign && req.method === 'POST';
+    if (assigning) {
+      // Sólo pone un auto (no lo saca) y de la categoría reservada: cambiar de categoría es cosa del operador.
+      req.body = { vehicle_id: Number((req.body || {}).vehicle_id) || 0 };
+      const same = db.prepare('SELECT 1 FROM reservations r JOIN vehicles v ON v.category_id = r.category_id WHERE r.id = ? AND v.id = ?').get(Number(req.path.split('/')[2]), req.body.vehicle_id);
+      if (!same) return deny();
+    }
     if (shop && req.method !== 'GET') req.body = pick(req.body, SHOP_FIELDS);
     else if (req.method === 'PUT') req.body = pick(req.body, VEHICLE_FIELDS);
     if (req.method === 'POST' && /\/files$/.test(req.path) && !PHOTO_STAGES.includes(req.query.stage)) return deny();
@@ -53,7 +69,8 @@ function auxiliarGuard(db) {
     if (file && !PHOTO_STAGES.includes((db.prepare('SELECT stage FROM reservation_files WHERE id = ?').get(Number(file[1])) || {}).stage)) return deny();
     const listing = /\/files$/.test(req.path) && req.method === 'GET';
     const json = res.json.bind(res);
-    res.json = (body) => json(strip(listing && Array.isArray(body) ? body.filter((f) => PHOTO_STAGES.includes(f.stage)) : body));
+    // Al asignar no le vuelve la reserva entera (no entra a las reservas): sólo qué auto quedó.
+    res.json = (body) => json(strip(listing && Array.isArray(body) ? body.filter((f) => PHOTO_STAGES.includes(f.stage)) : assigning ? pick(body, ['id', 'vehicle_id', 'vehicle_plate', 'error']) : body));
     next();
   };
 }
