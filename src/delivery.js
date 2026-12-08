@@ -216,7 +216,7 @@ function preDeliver(db, id, input, settings, userId) {
   const place = String(input.left_place || '').trim().slice(0, 300);
   if (place.length < 3) fail(400, 'Escribí dónde queda el auto');
   if (settings.express_requires_payment === '1' && r.balance.pending > 0.005) fail(409, `La entrega express se hace con la reserva paga: falta cobrar ${r.balance.pending}`);
-  const { vehicleId, outKm, outFuel } = R.checkoutCheck(db, r, input);
+  const { vehicleId, outKm, outFuel } = R.checkoutCheck(db, r, input, userId);
   if (vehicleId !== r.vehicle_id) R.assignVehicle(db, r.id, vehicleId, userId);
   ensureRow(db, r.id);
   const pre = { vehicle_id: vehicleId, out_km: outKm, out_fuel: outFuel, out_panapass: R.balanceOf(input.out_panapass), out_notes: String(input.out_notes || '').trim().slice(0, 2000) || null };
