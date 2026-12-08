@@ -1,7 +1,7 @@
 'use strict';
 
 const { computeQuote, computeReturnCharges, youngRules } = require('./pricing');
-const { categoryAvailability, isVehicleFree, notReceived, paddedRange, pendingFree } = require('./availability');
+const { byBranch, categoryAvailability, isVehicleFree, notReceived, paddedRange, pendingFree } = require('./availability');
 const { emit } = require('./webhooks');
 const { getSettings, proOn } = require('./db');
 const { refundFor } = require('./refunds');
@@ -110,6 +110,13 @@ function normalizeInput(input) {
   return { ...input, pickup_at, return_at };
 }
 
+/** Ajuste fleet_by_branch: el auto que se asigna tiene que estar en la sucursal de retiro de la reserva. */
+function assertBranch(db, r, vehicleId) {
+  if (!byBranch(db) || !vehicleId || !r.pickup_branch_id) return;
+  const v = db.prepare('SELECT v.plate, v.branch_id, b.name FROM vehicles v LEFT JOIN branches b ON b.id = v.branch_id WHERE v.id = ?').get(vehicleId);
+  if (v && v.branch_id !== Number(r.pickup_branch_id)) fail(409, `El vehículo ${v.plate} está en otra sucursal (${v.name || 'sin sucursal'}). Elegí uno de la sucursal de retiro.`);
+}
+
 function assertAvailability(db, data, excludeId = 0) {
   const cat = categoryAvailability(db, { ...data, exclude_reservation_id: excludeId }).find((c) => c.id === Number(data.category_id));
   if (!cat) fail(400, 'Categoría inexistente o inactiva');
@@ -197,6 +204,7 @@ function createReservation(db, input, userId) {
 
   const id = tx(db, () => {
     assertAvailability(db, data);
+    assertBranch(db, data, data.vehicle_id);
     const quote = computeQuote(db, { ...data, dynamic_pct: undefined });
     let pricing = quote;
     let total = quote.total;
@@ -274,6 +282,7 @@ function updateReservation(db, id, input, userId) {
   if (input.extras || input.category_id) assertExtrasFit(db, data);
   tx(db, () => {
     assertAvailability(db, data, current.id);
+    if (Number(data.vehicle_id) !== Number(current.vehicle_id) || Number(data.pickup_branch_id) !== Number(current.pickup_branch_id)) assertBranch(db, data, data.vehicle_id);
     const sameTrip = data.pickup_at === current.pickup_at && data.return_at === current.return_at && Number(data.category_id) === current.category_id;
     const quote = computeQuote(db, { ...data, exclude_reservation_id: current.id, dynamic_pct: sameTrip ? (current.pricing && current.pricing.dynamic_pct) || 0 : undefined });
     const agreed = input.price_override;
@@ -360,6 +369,7 @@ function assignVehicle(db, id, vehicleId, userId) {
   if (!['pendiente', 'confirmada'].includes(r.status)) fail(409, 'Sólo se asigna vehículo a reservas pendientes o confirmadas');
   const v = vehicleId ? db.prepare('SELECT plate, category_id FROM vehicles WHERE id = ?').get(vehicleId) : null;
   if (vehicleId && !v) fail(400, 'Vehículo inexistente');
+  assertBranch(db, r, vehicleId);
   const otherCategory = v && v.category_id !== r.category_id;
   if (otherCategory) {
     if (!isVehicleFree(db, { ...r, vehicle_id: Number(vehicleId), exclude_reservation_id: r.id })) fail(409, 'El vehículo seleccionado no está disponible en esas fechas');
@@ -581,6 +591,7 @@ function checkoutCheck(db, r, input) {
   if (!vehicle) fail(400, 'Vehículo inexistente');
   if (r.status === 'pendiente' && pendingFree(db)) assertAvailability(db, { ...r, vehicle_id: vehicleId }, r.id); // sin confirmar no tenia el lugar guardado
   if (vehicle.status === 'alquilado') fail(409, `El vehículo ${vehicle.plate} figura como alquilado`);
+  assertBranch(db, r, vehicleId);
   const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(r.customer_id);
   // Si el cliente no maneja, su licencia no se pide: se pide la de un conductor.
   const noDrive = Boolean(r.customer_no_drive);

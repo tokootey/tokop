@@ -15,6 +15,8 @@ const OUT_OF_FLEET = ['mantenimiento', 'fuera_servicio'];
 const pendingFree = (db) => getSetting(db, 'pending_free') === '1';
 const blocking = (db) => (pendingFree(db) ? BLOCKING.filter((s) => s !== 'pendiente') : BLOCKING);
 
+const byBranch = (db) => getSetting(db, 'fleet_by_branch') === '1';
+
 const inList = (arr) => arr.map((s) => `'${s}'`).join(',');
 
 /** Un auto ya recibido (ajuste quick_return) no ocupa lugar, aunque a su contrato le falte la inspección. `r`: alias de la tabla reservations. */
@@ -33,13 +35,14 @@ function paddedRange(db, pickup_at, return_at) {
 }
 
 /** Vehículos de una categoría libres en el rango (sin reservas solapadas). */
-function availableVehicles(db, { category_id, pickup_at, return_at, exclude_reservation_id = 0 }) {
+function availableVehicles(db, { category_id, pickup_at, return_at, exclude_reservation_id = 0, branch_id = 0 }) {
   const [from, to] = paddedRange(db, pickup_at, return_at);
+  const here = byBranch(db) && Number(branch_id) ? Number(branch_id) : 0; // ajuste fleet_by_branch: sólo los autos de la sucursal de retiro
   return db
     .prepare(
       `SELECT v.*, b.name AS branch_name FROM vehicles v
        LEFT JOIN branches b ON b.id = v.branch_id
-       WHERE v.category_id = ? AND v.status NOT IN (${inList(OUT_OF_FLEET)})
+       WHERE v.category_id = ? AND v.status NOT IN (${inList(OUT_OF_FLEET)}) AND (? = 0 OR v.branch_id = ?)
          AND v.id NOT IN (
            SELECT vehicle_id FROM reservations
            WHERE vehicle_id IS NOT NULL AND status IN (${inList(blocking(db))})
@@ -47,7 +50,7 @@ function availableVehicles(db, { category_id, pickup_at, return_at, exclude_rese
          )
        ORDER BY v.plate`,
     )
-    .all(category_id, to, from, exclude_reservation_id);
+    .all(category_id, here, here, to, from, exclude_reservation_id);
 }
 
 /** Verifica que un vehículo puntual esté libre en el rango. */
@@ -83,4 +86,4 @@ function categoryAvailability(db, { pickup_at, return_at, exclude_reservation_id
     .map((c) => ({ ...c, available: Math.max(0, c.fleet - c.booked) }));
 }
 
-module.exports = { BLOCKING, notReceived, pendingFree, OUT_OF_FLEET, paddedRange, availableVehicles, isVehicleFree, categoryAvailability };
+module.exports = { byBranch, BLOCKING, notReceived, pendingFree, OUT_OF_FLEET, paddedRange, availableVehicles, isVehicleFree, categoryAvailability };
