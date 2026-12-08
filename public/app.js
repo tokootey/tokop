@@ -1581,13 +1581,14 @@ on(/^\/reservas\/completa(?:\?(.*))?$/, async (view, query) => {
     const current = s.value;
     if (!sel.category_id) return;
     const f = params();
-    const list = await GET(`/available-vehicles?${new URLSearchParams({ category_id: sel.category_id, pickup_at: f.pickup_at, return_at: f.return_at })}`);
+    const list = await GET(`/available-vehicles?${new URLSearchParams({ category_id: sel.category_id, pickup_at: f.pickup_at, return_at: f.return_at, branch_id: f.pickup_branch_id || '' })}`);
     s.innerHTML =
       '<option value="">Asignar después</option>' +
       list.map((v) => `<option value="${v.id}">${esc(v.plate)} · ${esc(v.brand)} ${esc(v.model)} (${esc(v.branch_name || '')})</option>`).join('');
     if (list.some((v) => String(v.id) === current)) s.value = current;
     else if (preVehicle && list.some((v) => v.id === preVehicle.id)) s.value = preVehicle.id;
   };
+  if (settingOn('fleet_by_branch')) pb.addEventListener('change', loadVehicles); // la lista de autos es la de la sucursal de retiro
 
   $('#cats').addEventListener('click', (e) => {
     const card = e.target.closest('[data-cat]');
@@ -2036,7 +2037,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
             </button>`,
           )
           .join('')
-      : '<p class="hoy-empty">No hay autos libres en esas fechas.</p>';
+      : `<p class="hoy-empty">${settingOn('fleet_by_branch') ? 'No hay autos libres en esa sucursal para esas fechas.' : 'No hay autos libres en esas fechas.'}</p>`;
     summary();
   };
   // Autos libres: cada categoría con lugar, y dentro de ella los autos sin otra reserva en esas fechas.
@@ -2050,7 +2051,8 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
     const cats = (await GET(`/availability?${q}`)).filter((c) => c.available > 0);
     if (byCat) cars = cats.map((c) => ({ id: c.id, category_id: c.id, brand: c.name, free: c.available, quote: c.quote }));
     else {
-      const lists = await Promise.all(cats.map((c) => GET(`/available-vehicles?${q}&category_id=${c.id}`)));
+      const here = (sel.hotel ? (form.branch ? form.branch.value : branches[0] && branches[0].id) : form.place.value) || ''; // ajuste fleet_by_branch: el servidor filtra por la sucursal de retiro
+      const lists = await Promise.all(cats.map((c) => GET(`/available-vehicles?${q}&category_id=${c.id}&branch_id=${here}`)));
       cars = lists.flatMap((vs, i) => vs.map((v) => ({ ...v, category_name: cats[i].name, quote: cats[i].quote })));
     }
     paint();
@@ -2146,6 +2148,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       $('#qr-hotel', form).classList.toggle('hidden', !sel.hotel);
       if (sel.hotel) form.h_name.focus();
       summary(); // el total suma (o saca) el costo del hotel
+      if (settingOn('fleet_by_branch')) load(); // los autos libres son los de esa sucursal
       return;
     }
     if (e.target.name !== 'from' && e.target.name !== 'to') return;
@@ -2582,8 +2585,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     checkout: async () => {
       if (await openBlocked(r)) return;
       // Para entregar sirve sólo un auto que esté hoy en la playa (no alquilado a otro cliente).
-      const list = (await GET(`/reservations/${r.id}/available-vehicles`)).filter((v) => v.status !== 'alquilado' || v.id === r.vehicle_id);
-      if (r.vehicle_id && !list.some((v) => v.id === r.vehicle_id)) list.unshift({ id: r.vehicle_id, plate: r.vehicle_plate, brand: r.vehicle_brand, model: r.vehicle_model, km: '' });
+      const list = await deliverable(r);
       if (!list.length) return toast('No hay vehículos libres de esta categoría', true);
       const vOpts = list.map((v) => [v.id, `${v.plate} · ${v.brand} ${v.model}${v.km !== '' ? ` · ${v.km} km` : ''}`]);
       const first = list.find((v) => v.id === r.vehicle_id) || list[0];
@@ -2625,8 +2627,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     preDelivery: async () => {
       if (await openBlocked(r, '?firma=0')) return;
       if (state.settings.express_requires_payment === '1' && r.balance.pending > 0) return toast(`La entrega express se hace con la reserva paga: falta cobrar ${money(r.balance.pending)}`, true);
-      const list = (await GET(`/reservations/${r.id}/available-vehicles`)).filter((v) => v.status !== 'alquilado' || v.id === r.vehicle_id);
-      if (r.vehicle_id && !list.some((v) => v.id === r.vehicle_id)) list.unshift({ id: r.vehicle_id, plate: r.vehicle_plate, brand: r.vehicle_brand, model: r.vehicle_model, km: '' });
+      const list = await deliverable(r);
       if (!list.length) return toast('No hay vehículos libres de esta categoría', true);
       const pre = r.signature && r.signature.pre_delivery;
       const first = list.find((v) => v.id === (pre ? pre.vehicle_id : r.vehicle_id)) || list[0];
@@ -3446,6 +3447,18 @@ function looseCharges(r) {
   const lines = choferesMode() ? [] : (r.charges || []).map((x) => ({ concept: x.description || 'Cargo adicional', amount: x.amount }));
   const base = c && c.final_total !== null && c.final_total !== undefined ? c.final_total : r.total;
   return { lines, final: Math.round((base + lines.reduce((a, l) => a + l.amount, 0)) * 100) / 100 };
+}
+
+/**
+ * Autos que se pueden entregar hoy en una reserva: los libres en sus fechas que no tiene otro cliente.
+ * Con el ajuste fleet_by_branch el servidor ya manda sólo los de la sucursal de retiro, y el auto reservado
+ * no se ofrece si está en otra sucursal o todavía alquilado.
+ */
+async function deliverable(r) {
+  const strict = settingOn('fleet_by_branch');
+  const list = (await GET(`/reservations/${r.id}/available-vehicles`)).filter((v) => v.status !== 'alquilado' || (!strict && v.id === r.vehicle_id));
+  if (!strict && r.vehicle_id && !list.some((v) => v.id === r.vehicle_id)) list.unshift({ id: r.vehicle_id, plate: r.vehicle_plate, brand: r.vehicle_brand, model: r.vehicle_model, km: '' });
+  return list;
 }
 
 /** Controles estrictos: si falta algo para abrir el contrato (pagos, garantía, documentos, firma), lo dice y no abre la ventana de entrega. */
@@ -5716,6 +5729,7 @@ on(/^\/config$/, async (view) => {
       { name: 'invoice_filters', label: 'Facturas del mes: filtro por estado (cerradas o pendientes de cierre) y orden por fecha o por número', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'sign_here', label: 'Botón "Firmar en esta pantalla" en la reserva: abre el contrato para que el cliente firme en la tablet o la computadora de la agencia, sin mandarle el link', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'quick_return', label: 'Botón "Recibir sin inspección": el auto se recibe sin km, combustible ni fotos, y la inspección se completa después; el auto queda libre para otro contrato y el anterior sigue abierto', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'fleet_by_branch', label: 'Autos por sucursal: a una reserva o contrato sólo se le puede asignar un auto que esté en su sucursal de retiro', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'customer_search', label: 'Buscador de clientes en la reserva nueva: se busca al cliente ya cargado por nombre, documento o WhatsApp y se completan sus datos', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'inspection_videos', label: 'Videos en la inspección: junto con las fotos de la entrega y la devolución se pueden subir videos cortos (hasta 40 MB cada uno y 4 por reserva)', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'date_typing', label: 'Fechas escritas a mano: en los formularios la fecha se puede tipear como DD/MM/AAAA, además de elegirla en el calendario', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },

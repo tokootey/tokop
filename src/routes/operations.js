@@ -295,7 +295,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   router.get('/reservations/:id/available-vehicles', (req, res) => {
     const r = R.getReservation(db, req.params.id);
     if (!r) fail(404, 'Reserva inexistente');
-    res.json(availableVehicles(db, { category_id: r.category_id, pickup_at: r.pickup_at, return_at: r.return_at, exclude_reservation_id: r.id }));
+    res.json(availableVehicles(db, { category_id: r.category_id, pickup_at: r.pickup_at, return_at: r.return_at, exclude_reservation_id: r.id, branch_id: r.pickup_branch_id }));
   });
 
   /**
@@ -323,7 +323,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     const pickup_at = normDateTime(req.query.pickup_at);
     const return_at = normDateTime(req.query.return_at);
     if (!pickup_at || !return_at || !req.query.category_id) fail(400, 'Indicá categoría y fechas');
-    res.json(availableVehicles(db, { category_id: Number(req.query.category_id), pickup_at, return_at, exclude_reservation_id: Number(req.query.exclude) || 0 }));
+    res.json(availableVehicles(db, { category_id: Number(req.query.category_id), pickup_at, return_at, exclude_reservation_id: Number(req.query.exclude) || 0, branch_id: Number(req.query.branch_id) || 0 }));
   });
 
   // --- Alquileres activos: los autos que están en la calle, con su planilla para Excel (?format=csv) ---
