@@ -35,7 +35,7 @@ function paddedRange(db, pickup_at, return_at) {
 }
 
 /** Vehículos de una categoría libres en el rango (sin reservas solapadas). */
-function availableVehicles(db, { category_id, pickup_at, return_at, exclude_reservation_id = 0, branch_id = 0 }) {
+function availableVehicles(db, { category_id, pickup_at, return_at, exclude_reservation_id = 0, branch_id = 0, shift = null }) {
   const [from, to] = paddedRange(db, pickup_at, return_at);
   const here = byBranch(db) && Number(branch_id) ? Number(branch_id) : 0; // ajuste fleet_by_branch: sólo los autos de la sucursal del usuario (sin sucursal, todos)
   return db
@@ -47,14 +47,15 @@ function availableVehicles(db, { category_id, pickup_at, return_at, exclude_rese
            SELECT vehicle_id FROM reservations
            WHERE vehicle_id IS NOT NULL AND status IN (${inList(blocking(db))})
              AND pickup_at < ? AND return_at > ? AND id <> ? AND ${notReceived()}
+             AND (? IS NULL OR shift IS NULL OR shift = ?)
          )
        ORDER BY v.plate`,
     )
-    .all(category_id, here, here, to, from, exclude_reservation_id);
+    .all(category_id, here, here, to, from, exclude_reservation_id, shift || null, shift || null);
 }
 
 /** Verifica que un vehículo puntual esté libre en el rango. */
-function isVehicleFree(db, { vehicle_id, pickup_at, return_at, exclude_reservation_id = 0 }) {
+function isVehicleFree(db, { vehicle_id, pickup_at, return_at, exclude_reservation_id = 0, shift = null }) {
   const v = db.prepare('SELECT status FROM vehicles WHERE id = ?').get(vehicle_id);
   if (!v || OUT_OF_FLEET.includes(v.status)) return false;
   const [from, to] = paddedRange(db, pickup_at, return_at);
@@ -62,9 +63,10 @@ function isVehicleFree(db, { vehicle_id, pickup_at, return_at, exclude_reservati
   const clash = db
     .prepare(
       `SELECT 1 FROM reservations WHERE vehicle_id = ? AND status IN (${inList(blocking(db))})
-       AND pickup_at < ? AND return_at > ? AND id NOT IN (${skip.map(() => '?').join(',')}) AND ${notReceived()} LIMIT 1`,
+       AND pickup_at < ? AND return_at > ? AND id NOT IN (${skip.map(() => '?').join(',')}) AND ${notReceived()}
+       AND (? IS NULL OR shift IS NULL OR shift = ?) LIMIT 1`, // con turnos, el de la mañana y el de la noche comparten el auto
     )
-    .get(vehicle_id, to, from, ...skip);
+    .get(vehicle_id, to, from, ...skip, shift || null, shift || null);
   return !clash;
 }
 
@@ -78,12 +80,13 @@ function categoryAvailability(db, { pickup_at, return_at, exclude_reservation_id
     .prepare(
       `SELECT c.*,
         (SELECT COUNT(*) FROM vehicles v WHERE v.category_id = c.id AND v.status NOT IN (${inList(OUT_OF_FLEET)})) AS fleet,
-        (SELECT COUNT(*) FROM reservations r WHERE r.category_id = c.id AND r.status IN (${inList(blocking(db))})
+        (SELECT COALESCE(SUM(CASE WHEN r.shift IS NULL THEN 1 ELSE 0.5 END), 0) FROM reservations r WHERE r.category_id = c.id AND r.status IN (${inList(blocking(db))})
            AND r.pickup_at < ? AND r.return_at > ? AND r.id <> ? AND ${notReceived('r')}) AS booked
        FROM categories c WHERE c.active = 1 ORDER BY c.daily_rate`,
     )
     .all(to, from, exclude_reservation_id)
-    .map((c) => ({ ...c, available: Math.max(0, c.fleet - c.booked) }));
+    // Un turno ocupa medio auto. shortcut: medio auto libre cuenta como uno; el auto puntual lo controla isVehicleFree.
+    .map((c) => ({ ...c, available: Math.max(0, Math.ceil(c.fleet - c.booked)) }));
 }
 
 module.exports = { byBranch, BLOCKING, notReceived, pendingFree, OUT_OF_FLEET, paddedRange, availableVehicles, isVehicleFree, categoryAvailability };

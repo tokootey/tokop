@@ -781,6 +781,10 @@ function migrate(db) {
   // Punto de entrega o devolución (un aeropuerto): se elige en las reservas, pero no guarda autos ni figura como sucursal.
   if (!has('branches', 'pickup_only')) db.exec('ALTER TABLE branches ADD COLUMN pickup_only INTEGER NOT NULL DEFAULT 0');
   if (!has('reservations', 'express')) db.exec('ALTER TABLE reservations ADD COLUMN express INTEGER NOT NULL DEFAULT 0');
+  // Choferes con turnos (src/choferes.js): dos choferes comparten el auto (mañana y noche), cada uno con su precio y su día libre.
+  if (!has('reservations', 'shift')) db.exec('ALTER TABLE reservations ADD COLUMN shift TEXT');
+  for (const col of ['day_rate', 'weekend_rate']) if (!has('reservations', col)) db.exec(`ALTER TABLE reservations ADD COLUMN ${col} REAL NOT NULL DEFAULT 0`);
+  if (!has('reservations', 'rest_weekday')) db.exec('ALTER TABLE reservations ADD COLUMN rest_weekday INTEGER');
   // Saldo del Panapass (peajes de Panamá): el del auto, y con cuánto salió y volvió en cada contrato.
   if (!has('vehicles', 'panapass')) db.exec('ALTER TABLE vehicles ADD COLUMN panapass REAL');
   if (!has('vehicles', 'panapass_number')) db.exec('ALTER TABLE vehicles ADD COLUMN panapass_number TEXT');
