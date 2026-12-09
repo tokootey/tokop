@@ -155,6 +155,7 @@ function buildContractPdf(r, photos = []) {
       drivers.flatMap((x) => [
         ['Nombre y apellido', txt(x.full_name), 'Documento', [x.doc_type, x.doc_number].filter(Boolean).join(' ')],
         ['Licencia N°', txt(x.license_number), 'Vence', x.license_expiry ? d(x.license_expiry) : ''],
+        ...(x.birth_date ? [['Fecha de nac.', d(x.birth_date), '', '']] : []),
       ]),
     );
   }

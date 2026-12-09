@@ -472,7 +472,7 @@ const balanceOf = (v) => {
 
 const text = (v, max = 120) => String(v ?? '').trim().slice(0, max);
 const MAX_DRIVERS = 5;
-const driverOf = (d) => ({ full_name: text(d.full_name), doc_type: text(d.doc_type, 20), doc_number: text(d.doc_number, 40), license_number: text(d.license_number, 40), license_expiry: normDateTime(d.license_expiry) ? normDateTime(d.license_expiry).slice(0, 10) : '' });
+const driverOf = (d) => ({ full_name: text(d.full_name), doc_type: text(d.doc_type, 20), doc_number: text(d.doc_number, 40), license_number: text(d.license_number, 40), license_expiry: normDateTime(d.license_expiry) ? normDateTime(d.license_expiry).slice(0, 10) : '', birth_date: normDateTime(d.birth_date) ? normDateTime(d.birth_date).slice(0, 10) : '' });
 
 /** Titular del contrato (si no es quien maneja) y hasta 5 conductores adicionales. */
 function setParties(db, id, input, userId) {
