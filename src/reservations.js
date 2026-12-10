@@ -193,6 +193,11 @@ function withYoungInsurance(db, data) {
  * Crea una reserva. Si `price_override` viene definido (por ejemplo, el total que ya cotizó
  * el cotizador externo) se respeta ese total en lugar del calculado.
  */
+/** Choferes: turno, precio por día, precio de viernes a domingo y día libre del alquiler (ya pasados por choferes.normTerms). */
+function saveTerms(db, id, t) {
+  db.prepare('UPDATE reservations SET shift = ?, day_rate = ?, weekend_rate = ?, rest_weekday = ? WHERE id = ?').run(t.shift, t.day_rate, t.weekend_rate, t.rest_weekday, id);
+}
+
 function createReservation(db, input, userId) {
   const data = normalizeInput(input);
   if (!data.customer_id) fail(400, 'Cliente obligatorio');
@@ -202,6 +207,7 @@ function createReservation(db, input, userId) {
   const blocked = String(customer.blocked_reason || '').trim();
   if (blocked) fail(409, userId ? `Este cliente está bloqueado: ${blocked}` : 'No pudimos tomar tu reserva por acá. Escribinos y la vemos.');
   if (!data.category_id) fail(400, 'Categoría obligatoria');
+  Object.assign(data, choferes.normTerms(data, getSettings(db)));
   const status = data.status && ['pendiente', 'confirmada'].includes(data.status) ? data.status : 'pendiente';
   // Entrega en hotel: se suma sola su tarifa (adicional "Entrega en hotel"), si la agencia le puso precio.
   if (normalizeHotel(data.hotel)) data.extras = withHotelExtra(db, data.extras, true);
@@ -252,6 +258,7 @@ function createReservation(db, input, userId) {
     const insExtra = db.prepare('INSERT INTO reservation_extras (reservation_id, extra_id, quantity) VALUES (?, ?, ?)');
     for (const e of data.extras || []) insExtra.run(rid, e.extra_id, Math.max(1, Number(e.quantity) || 1));
     if (input.express) db.prepare('UPDATE reservations SET express = 1 WHERE id = ?').run(rid); // entrega no presencial
+    saveTerms(db, rid, data);
     log(db, rid, userId, 'creada', { status, source: data.source || 'manual' });
     if (data.hotel) saveHotel(db, rid, data.hotel, userId, log);
     return rid;
@@ -280,9 +287,14 @@ function updateReservation(db, id, input, userId) {
     flight: current.flight,
     notes: current.notes,
     extras: current.extras,
+    shift: current.shift,
+    day_rate: current.day_rate,
+    weekend_rate: current.weekend_rate,
+    rest_weekday: current.rest_weekday,
     ...input,
   };
   const data = normalizeInput(merged);
+  Object.assign(data, choferes.normTerms(data, getSettings(db)));
   data.extras = withYoungInsurance(db, data);
   // Sólo si se tocan los adicionales o la categoría: una reserva vieja se puede seguir editando.
   if (input.extras || input.category_id) assertExtrasFit(db, data);
@@ -331,6 +343,7 @@ function updateReservation(db, id, input, userId) {
     }
     // Entrega no presencial (express): con ella aparece la pre-entrega en Documentación.
     if (input.express !== undefined) db.prepare('UPDATE reservations SET express = ? WHERE id = ?').run(input.express ? 1 : 0, current.id);
+    saveTerms(db, current.id, data);
     log(db, current.id, userId, 'modificada', hasAgreed ? { precio_final: total, antes: current.total } : undefined);
   });
   const r = getReservation(db, current.id);
@@ -589,6 +602,10 @@ const CUSTOMER_REQUIRED = [
   ['license_expiry', 'vencimiento de la licencia'],
 ];
 
+/** Choferes con turnos: el auto sigue en la calle con el chofer del otro turno (no se libera al devolver uno). */
+const otherShiftOut = (db, vehicleId, reservationId) =>
+  !!db.prepare("SELECT 1 FROM reservations WHERE vehicle_id = ? AND id <> ? AND status = 'en_curso' AND shift IS NOT NULL").get(vehicleId, reservationId);
+
 function checkoutCheck(db, r, input, userId) {
   if (!['pendiente', 'confirmada'].includes(r.status)) fail(409, 'La reserva no está en condiciones de ser entregada');
   const vehicleId = Number(input.vehicle_id || r.vehicle_id);
@@ -596,7 +613,8 @@ function checkoutCheck(db, r, input, userId) {
   const vehicle = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(vehicleId);
   if (!vehicle) fail(400, 'Vehículo inexistente');
   if (r.status === 'pendiente' && pendingFree(db)) assertAvailability(db, { ...r, vehicle_id: vehicleId }, r.id); // sin confirmar no tenia el lugar guardado
-  if (vehicle.status === 'alquilado') fail(409, `El vehículo ${vehicle.plate} figura como alquilado`);
+  // Con turnos, el chofer de la noche sale con el auto que tiene el de la mañana (isVehicleFree ya controló que sean turnos distintos).
+  if (vehicle.status === 'alquilado' && !(r.shift && otherShiftOut(db, vehicleId, r.id))) fail(409, `El vehículo ${vehicle.plate} figura como alquilado`);
   assertBranch(db, userId, vehicleId);
   const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(r.customer_id);
   // Si el cliente no maneja, su licencia no se pide: se pide la de un conductor.
@@ -664,7 +682,7 @@ function receive(db, id, userId) {
   if (r.contract.received_at) fail(409, 'El auto ya figura recibido: falta completar la inspección');
   tx(db, () => {
     db.prepare('UPDATE contracts SET received_at = ? WHERE id = ?').run(nowLocal(), r.contract.id);
-    db.prepare("UPDATE vehicles SET status = 'disponible' WHERE id = ? AND status = 'alquilado'").run(r.vehicle_id);
+    if (!otherShiftOut(db, r.vehicle_id, r.id)) db.prepare("UPDATE vehicles SET status = 'disponible' WHERE id = ? AND status = 'alquilado'").run(r.vehicle_id);
   });
   log(db, r.id, userId, 'recibido_sin_inspeccion');
   return getReservation(db, r.id);
@@ -717,7 +735,8 @@ function checkin(db, id, input, userId) {
     const outAgain = Boolean(r.contract.received_at) && db.prepare('SELECT status FROM vehicles WHERE id = ?').get(r.vehicle_id).status === 'alquilado';
     if (outAgain && input.send_to_maintenance) fail(409, 'El auto ya salió con otro contrato: no se puede mandar al taller desde acá');
     if (!outAgain) {
-      const nextStatus = input.send_to_maintenance ? 'mantenimiento' : 'disponible';
+      // Con turnos, si el otro chofer sigue con el auto, queda alquilado.
+      const nextStatus = input.send_to_maintenance ? 'mantenimiento' : otherShiftOut(db, r.vehicle_id, r.id) ? 'alquilado' : 'disponible';
       // Devuelto en un punto de entrega (aeropuerto): el auto no queda ahí, sigue en su sucursal.
       const stays = (db.prepare('SELECT pickup_only FROM branches WHERE id = ?').get(returnBranch) || {}).pickup_only ? null : returnBranch;
       db.prepare('UPDATE vehicles SET status = ?, km = ?, fuel = ?, branch_id = COALESCE(?, branch_id), panapass = COALESCE(?, panapass) WHERE id = ?').run(nextStatus, inKm, inFuel, stays, inPanapass, r.vehicle_id);

@@ -187,6 +187,43 @@ test('modalidad de pago cada 12 horas: un período por turno, con el monto del a
   assert.equal(C.carPeriod(db, vehicle, { rent_period: 'dia' }), 'dia');
 });
 
+test('turnos: dos choferes comparten el auto, cada uno con su precio, su precio de viernes a domingo y su día libre', () => {
+  const { db, cat, vehicle, customer } = fleet();
+  setSetting(db, 'rent_period', 'dia');
+  setSetting(db, 'late_fee_per_day', '0');
+  setSetting(db, 'pay_modes', '1');
+  db.prepare('UPDATE vehicles SET pay_every = 12, period_rate = 26000 WHERE id = ?').run(vehicle);
+  const noche = Number(db.prepare("INSERT INTO customers (full_name, doc_number, phone, address, birth_date, license_expiry) VALUES ('Chofer Noche', '2', '+54 9 11 5555 0001', 'Calle 2', '1990-01-01', '2099-01-01')").run().lastInsertRowid);
+  // Lunes 09/11: el de la mañana paga 62.000 y descansa los martes; el de la noche, 50.000 y 60.000 de viernes a domingo.
+  const base = { category_id: cat, vehicle_id: vehicle, return_at: '2026-11-10T07:00', status: 'confirmada' };
+  const m = R.createReservation(db, { ...base, customer_id: customer, pickup_at: '2026-11-09T07:00', shift: 'manana', day_rate: 62000, rest_weekday: '2' });
+  assert.equal(m.total, 62000, 'un día al precio del chofer, no dos turnos al del auto');
+  const after1 = require('../src/availability').categoryAvailability(db, { pickup_at: '2026-11-09T07:00', return_at: '2026-11-10T07:00' }).find((c) => c.id === cat);
+  assert.equal(after1.available, 1, 'queda el turno noche');
+  const n = R.createReservation(db, { ...base, customer_id: noche, pickup_at: '2026-11-09T19:00', return_at: '2026-11-10T19:00', shift: 'noche', day_rate: 50000, weekend_rate: 60000 });
+  assert.throws(() => R.createReservation(db, { ...base, customer_id: noche, pickup_at: '2026-11-09T07:00', shift: 'manana' }), /no está disponible|Sin disponibilidad/);
+  assert.throws(() => R.createReservation(db, { ...base, customer_id: noche, pickup_at: '2026-11-09T07:00' }), /no está disponible|Sin disponibilidad/, 'sin turno ocupa el auto entero');
+
+  R.checkout(db, m.id, { out_at: '2026-11-09T07:00', out_km: 50000, out_fuel: 8 }, 1);
+  R.checkout(db, n.id, { out_at: '2026-11-09T19:00', out_km: 50100, out_fuel: 8 }, 1); // el auto ya está en la calle con el de la mañana
+  C.renew(db, m.id, '2026-11-12T08:00');
+  C.renew(db, n.id, '2026-11-14T20:00');
+  const day = (r) => R.getReservation(db, r.id).periods.map((p) => [p.start_at.slice(0, 10), p.amount]);
+  assert.deepEqual(day(m), [['2026-11-09', 62000], ['2026-11-10', 0], ['2026-11-11', 62000], ['2026-11-12', 62000]]);
+  // El turno noche del viernes (empieza 19:00, termina el sábado) es del viernes.
+  assert.deepEqual(day(n), [['2026-11-09', 50000], ['2026-11-10', 50000], ['2026-11-11', 50000], ['2026-11-12', 50000], ['2026-11-13', 60000], ['2026-11-14', 60000]]);
+
+  // Devuelve el de la mañana: el auto sigue alquilado con el de la noche. Devuelve el de la noche: queda libre.
+  R.checkin(db, m.id, { in_at: '2026-11-13T07:00', in_km: 51000, in_fuel: 8 }, 1);
+  assert.equal(db.prepare('SELECT status FROM vehicles WHERE id = ?').get(vehicle).status, 'alquilado');
+  R.checkin(db, n.id, { in_at: '2026-11-15T07:00', in_km: 52000, in_fuel: 8 }, 1);
+  assert.equal(db.prepare('SELECT status FROM vehicles WHERE id = ?').get(vehicle).status, 'disponible');
+
+  // Sin la modalidad de pago (o cobrando por semana) no se aceptan turnos.
+  setSetting(db, 'rent_period', 'semana');
+  assert.throws(() => R.createReservation(db, { ...base, customer_id: noche, pickup_at: '2026-11-20T07:00', return_at: '2026-11-27T07:00', shift: 'noche' }), /cobran por día/);
+});
+
 test('corregir el inicio de un alquiler en curso: se rearman los días desde la fecha nueva y no figura como "vuelve hoy"', async () => {
   const { db, cat, vehicle, customer } = fleet();
   setSetting(db, 'rent_period', 'dia');

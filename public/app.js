@@ -132,6 +132,27 @@ const invoiced = (r) => invoiceNaming() && Boolean(r.contract && r.contract.in_a
 // Ajuste title_by_stage: la pantalla se titula con lo que es hoy (reserva, contrato o factura) y su número.
 const stageTitle = (r) => (r.contract ? `<small class="muted" style="font-size:.55em;font-weight:600;display:block">Reserva ${esc(r.code)}</small>${invoiced(r) ? 'Factura' : 'Contrato'} ${esc(r.contract.number)}` : `Reserva ${esc(r.code)}`);
 const companySigns = () => String(state.settings.hide_company_signature) !== '1';
+// Turnos (con modalidad de pago): el chofer de la mañana y el de la noche comparten el auto, cada uno con su precio y su día libre.
+const REST_DAYS = [[1, 'Lunes'], [2, 'Martes'], [3, 'Miércoles'], [4, 'Jueves'], [5, 'Viernes'], [6, 'Sábado'], [0, 'Domingo']];
+const SHIFT_LABEL = { manana: 'mañana', noche: 'noche' };
+const termsFields = () =>
+  payModes()
+    ? `<label>Turno<select name="shift"><option value="">Auto entero (sin turno)</option><option value="manana">Mañana</option><option value="noche">Noche</option></select></label>
+      <label>Precio por día del chofer <small class="muted">(vacío = el del auto)</small><input type="number" name="day_rate" min="0" step="any"/></label>
+      <label>Precio de viernes a domingo <small class="muted">(vacío = el mismo)</small><input type="number" name="weekend_rate" min="0" step="any"/></label>
+      <label>Día libre <small class="muted">(no se cobra)</small><select name="rest_weekday"><option value="">Ninguno</option>${REST_DAYS.map(([n, d]) => `<option value="${n}">${d}</option>`).join('')}</select></label>`
+    : '';
+const termsOf = (f) => (payModes() ? { shift: f.shift || '', day_rate: f.day_rate || '', weekend_rate: f.weekend_rate || '', rest_weekday: f.rest_weekday ?? '' } : {});
+/** "Turno mañana · $ 62.000 por día · vie a dom $ 60.000 · libre los martes" (vacío si el alquiler no tiene nada propio). */
+const termsText = (r) =>
+  [
+    r.shift ? `Turno ${SHIFT_LABEL[r.shift]}` : '',
+    r.day_rate > 0 ? `${money(r.day_rate)} por día` : '',
+    r.weekend_rate > 0 ? `vie a dom ${money(r.weekend_rate)}` : '',
+    r.rest_weekday !== null && r.rest_weekday !== undefined ? `libre los ${REST_DAYS.find(([n]) => n === Number(r.rest_weekday))[1].toLowerCase()}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 const PERIOD_LABEL = { dia: ['día', 'días'], semana: ['semana', 'semanas'], mes: ['mes', 'meses'] };
 const periodWord = (n = 1) => (PERIOD_LABEL[state.settings.rent_period] || PERIOD_LABEL.semana)[Number(n) === 1 ? 0 : 1];
 /** Primera línea del precio: "3 días × $ 20.000" o, por períodos, "1 semana × $ 100.000". */
@@ -1510,6 +1531,7 @@ on(/^\/reservas\/completa(?:\?(.*))?$/, async (view, query) => {
           ${field({ name: 'pickup_branch_id', label: 'Lugar de retiro', type: 'select', options: placeOptions, required: true })}
           ${field({ name: 'return_branch_id', label: 'Lugar de devolución', type: 'select', options: placeOptions, required: true })}
           ${insurances().length && !choferesMode() ? `<div class="full">${insuranceSelect()}</div>` : ''}
+          ${termsFields()}
         </div>
         <div class="qr-hotel hidden" id="nr-hotel">
           ${hotelFee() ? `<p class="hotel-fee">${ICON.money}<span>La entrega en hotel tiene un costo extra de <b>${money(hotelFee())}</b>. Ya está sumado en los precios de abajo.</span></p>` : ''}
@@ -1632,6 +1654,7 @@ on(/^\/reservas\/completa(?:\?(.*))?$/, async (view, query) => {
       no_deposit: f.no_deposit ? 1 : '',
       extras: f.extras.join(','),
       customer_id: sel.customer_id || '', // recargo por conductor menor
+      ...termsOf(f),
     });
     try {
       quotes = await GET(`/availability?${qs}`);
@@ -1672,7 +1695,7 @@ on(/^\/reservas\/completa(?:\?(.*))?$/, async (view, query) => {
     const current = s.value;
     if (!sel.category_id) return;
     const f = params();
-    const list = await GET(`/available-vehicles?${new URLSearchParams({ category_id: sel.category_id, pickup_at: f.pickup_at, return_at: f.return_at })}`);
+    const list = await GET(`/available-vehicles?${new URLSearchParams({ category_id: sel.category_id, pickup_at: f.pickup_at, return_at: f.return_at, shift: f.shift || '' })}`);
     s.innerHTML =
       '<option value="">Asignar después</option>' +
       list.map((v) => `<option value="${v.id}">${esc(v.plate)} · ${esc(v.brand)} ${esc(v.model)} (${esc(v.branch_name || '')})</option>`).join('');
@@ -1776,6 +1799,7 @@ on(/^\/reservas\/completa(?:\?(.*))?$/, async (view, query) => {
       extras: f.extras.map((id) => ({ extra_id: id, quantity: 1 })),
       status,
       hotel: f.hotel.deliver || f.hotel.return ? { ...hotelFrom(form), ...f.hotel } : undefined,
+      ...termsOf(f),
     };
     const r = await run(() => POST('/reservations', body), 'Reserva creada');
     location.hash = `#/reservas/${r.id}${status === 'confirmada' ? '?accion=voucher' : ''}`;
@@ -3940,6 +3964,7 @@ function rentalCardHtml(r) {
   if (!r.periods.length && !r.charges.length && !(choferesMode() && open)) return '';
   const kindLabel = { multa: 'Multa', otro: 'Cargo', km: '' };
   return `<div class="card"><h2>Alquiler por ${periodWord(1)}</h2>
+    ${termsText(r) ? `<p><b>${esc(termsText(r))}</b></p>` : ''}
     ${
       r.periods.length
         ? `<div class="table-scroll"><table class="mini"><thead><tr><th>#</th><th>Desde</th><th>Hasta</th><th class="right">Importe</th></tr></thead><tbody>${r.periods

@@ -2,7 +2,7 @@
 
 const { getSettings } = require('./db');
 const { parseLocal, fmtLocal, round2, fail } = require('./util');
-const { isChoferes, carPeriod, periodsBetween, periodRate, carRate, addPeriod } = require('./choferes');
+const { isChoferes, rentalPeriod, rentalRate, periodsBetween, periodRate, addPeriod } = require('./choferes');
 const { categoryAvailability } = require('./availability');
 
 /** "70:10, 90:20" → desde 70 % de ocupación sube 10 %, desde 90 % sube 20 %. Devuelve null si está mal escrito. */
@@ -144,13 +144,13 @@ function computeQuote(db, input) {
   let seasonExtra = 0;
   const start = parseLocal(input.pickup_at);
   // Choferes: se cobra por período entero (día, semana o mes), sin temporadas.
-  const period = choferes ? carPeriod(db, input.vehicle_id, settings) : null;
+  const period = choferes ? rentalPeriod(db, input, settings) : null;
   const periods = choferes ? periodsBetween(input.pickup_at, input.return_at, period) : null;
   if (choferes) {
     perDay = periodRate(category, period);
     base = perDay * periods;
     // Si el auto ya está asignado y tiene precio propio, la cotización sale con ese precio.
-    const car = carRate(db, input.vehicle_id, period, settings.holidays);
+    const car = rentalRate(db, input, period, settings.holidays);
     if (car) {
       base = 0;
       for (let i = 0, start = input.pickup_at; i < periods; i++, start = addPeriod(start, period)) base += car(start);

@@ -22,6 +22,51 @@ function carPeriod(db, vehicleId, settings) {
   return v && Number(v.pay_every) === 12 ? '12h' : period;
 }
 
+/**
+ * Turnos (agencias con modalidad de pago): dos choferes comparten el auto, uno a la mañana y otro a la noche.
+ * Cada alquiler paga por día su turno, con su precio, uno distinto de viernes a domingo y un día libre por semana.
+ */
+const SHIFTS = { manana: 'mañana', noche: 'noche' };
+const restDayOf = (r) => (r && r.rest_weekday !== null && r.rest_weekday !== undefined && r.rest_weekday !== '' ? Number(r.rest_weekday) : null);
+const hasTerms = (r) => !!r && (!!r.shift || r.day_rate > 0 || r.weekend_rate > 0 || restDayOf(r) !== null);
+
+/** Turno, precios y día libre de un alquiler tal como llegan del formulario: vacíos y valores raros quedan sin cargar. */
+function normTerms(input, settings) {
+  const shift = SHIFTS[input.shift] ? input.shift : null;
+  const rest = restDayOf(input);
+  const terms = {
+    shift,
+    day_rate: Number(input.day_rate) > 0 ? round2(Number(input.day_rate)) : 0,
+    weekend_rate: Number(input.weekend_rate) > 0 ? round2(Number(input.weekend_rate)) : 0,
+    rest_weekday: Number.isInteger(rest) && rest >= 0 && rest <= 6 ? rest : null,
+  };
+  if (hasTerms(terms) && !(isChoferes(settings) && periodOf(settings) === 'dia' && String(settings.pay_modes) === '1')) {
+    fail(400, 'Los turnos y el precio por chofer son para autos de trabajo que cobran por día');
+  }
+  return terms;
+}
+
+/** Período de un alquiler: con turno se paga por día (el turno de 12 h de cada día); si no, el del auto. */
+const rentalPeriod = (db, r, settings) => (r && r.shift ? 'dia' : carPeriod(db, r && r.vehicle_id, settings));
+
+/**
+ * Precio de cada período de un alquiler: el del chofer si lo tiene (su día libre vale 0, viernes a domingo su precio de fin de semana)
+ * y, si no, el del auto. Cuenta el día en que empieza el período: el turno noche del viernes es del viernes.
+ */
+function rentalRate(db, r, period, holidays) {
+  const car = carRate(db, r.vehicle_id, period, holidays);
+  if (!hasTerms(r)) return car;
+  const cat = db.prepare('SELECT daily_rate, weekly_rate, monthly_rate FROM categories WHERE id = ?').get(r.category_id);
+  const rest = restDayOf(r);
+  return (start) => {
+    const day = parseLocal(start).getDay();
+    if (day === rest) return 0;
+    if (r.weekend_rate > 0 && [5, 6, 0].includes(day)) return r.weekend_rate;
+    if (r.day_rate > 0) return r.day_rate;
+    return car ? car(start) : periodRate(cat, period);
+  };
+}
+
 /** Fin de un período que empieza en `at` (AAAA-MM-DDTHH:MM). El mes es de calendario: 31/01 + 1 mes = 28 o 29/02. */
 function addPeriod(at, period) {
   if (period === 'mes') return addMonths(at.slice(0, 10), 1) + at.slice(10);
@@ -115,9 +160,9 @@ function carRate(db, vehicleId, period, holidays) {
 
 function openPeriods(db, r, outAt) {
   const settings = getSettings(db);
-  const period = carPeriod(db, r.vehicle_id, settings);
+  const period = rentalPeriod(db, r, settings);
   const n = periodsBetween(r.pickup_at, r.return_at, period);
-  const car = carRate(db, r.vehicle_id, period, settings.holidays);
+  const car = rentalRate(db, r, period, settings.holidays);
   const amount = round2(r.total / n);
   const ins = db.prepare('INSERT INTO rental_periods (reservation_id, n, start_at, end_at, amount) VALUES (?, ?, ?, ?, ?)');
   let start = outAt;
@@ -157,11 +202,11 @@ function renew(db, reservationId, now = nowLocal(), userId = null) {
   // El período siguiente arranca recién pasado el fin del actual (devolverlo justo al terminar no abre otro).
   if (!last || last.end_at >= now) return 0;
   const settings = getSettings(db);
-  const cat = db.prepare('SELECT c.daily_rate, c.rest_day_rate, r.vehicle_id FROM reservations r JOIN categories c ON c.id = r.category_id WHERE r.id = ?').get(reservationId);
-  const period = carPeriod(db, cat && cat.vehicle_id, settings);
+  const cat = db.prepare('SELECT c.daily_rate, c.rest_day_rate, r.vehicle_id, r.category_id, r.shift, r.day_rate, r.weekend_rate, r.rest_weekday FROM reservations r JOIN categories c ON c.id = r.category_id WHERE r.id = ?').get(reservationId);
+  const period = rentalPeriod(db, cat, settings);
   const rest = period === 'dia' && cat && cat.rest_day_rate > 0;
   // Con precio propio del auto, cada renovación va a ese precio (si la agencia lo cambia, el período siguiente ya sale con el nuevo).
-  const car = cat && carRate(db, cat.vehicle_id, period, settings.holidays);
+  const car = cat && rentalRate(db, cat, period, settings.holidays);
   const amountAfter = (prev, start) => {
     if (car) return car(start);
     if (!rest) return prev.amount;
@@ -198,8 +243,8 @@ function restart(db, id, at, userId = null) {
   const now = nowLocal();
   if (start > now) fail(400, 'El inicio no puede ser una fecha que todavía no llegó');
   const settings = getSettings(db);
-  const period = carPeriod(db, r.vehicle_id, settings);
-  const car = carRate(db, r.vehicle_id, period, settings.holidays);
+  const period = rentalPeriod(db, r, settings);
+  const car = rentalRate(db, r, period, settings.holidays);
   const rest = period === 'dia' && r.rest_day_rate > 0 && isRestDay(start, settings.holidays);
   const amount = car ? car(start) : rest ? r.rest_day_rate : periodRate(r, period);
   tx(db, () => {
@@ -308,4 +353,4 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
   return { owing, license_expired, service_due: serviceDue(db, branch) };
 }
 
-module.exports = { PERIODS, isChoferes, periodOf, carPeriod, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, openPeriods, renew, renewDue, restart, kmReading, addCharge, dashboardChoferes, serviceDue };
+module.exports = { PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, openPeriods, renew, renewDue, restart, kmReading, addCharge, dashboardChoferes, serviceDue };
