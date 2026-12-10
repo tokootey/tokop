@@ -284,6 +284,11 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     R.log(db, r.id, req.user.id, 'cargo_editado', `#${req.params.charge}: ${amount}`);
     res.json(R.getReservation(db, r.id));
   });
+  // Descontar días (el auto estuvo roto): baja lo que debe el chofer sin registrar un cobro. Como borrar una multa, solo administradores.
+  router.post('/reservations/:id/free-days', requireAdmin, (req, res) => {
+    choferes.freeDays(db, rentalOf(req.params.id), req.body || {}, req.user.id);
+    res.json(R.getReservation(db, req.params.id));
+  });
   router.put('/reservations/:id/start', requireAdmin, (req, res) => {
     choferes.restart(db, req.params.id, (req.body || {}).start_at, req.user.id);
     res.json(R.getReservation(db, req.params.id));

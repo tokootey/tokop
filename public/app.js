@@ -3105,6 +3105,23 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           reload();
         },
       ),
+    freeDays: () =>
+      openModal(
+        'Descontar días',
+        `<p class="muted">Por ejemplo, si el auto estuvo roto: esos días pasan a valer 0 y le bajan la deuda al chofer. No entra en la caja como un cobro.</p>${formHtml(
+          [
+            { name: 'from', label: 'Desde', type: 'date', required: true },
+            { name: 'to', label: 'Hasta', type: 'date', required: true },
+            { name: 'reason', label: 'Motivo', required: true, full: true },
+          ],
+          { from: localISO(new Date()).slice(0, 10), to: localISO(new Date()).slice(0, 10) },
+        )}`,
+        async (d) => {
+          await POST(`/reservations/${r.id}/free-days`, d);
+          toast('Días descontados');
+          reload();
+        },
+      ),
     print: () => printContract(r),
     voucher: () => sendVoucher(r),
     sign: async () => {
@@ -3547,6 +3564,7 @@ const LOG_LABEL = {
   garantia_descontada: 'Descuento de la garantía',
   pago_anulado: 'Movimiento anulado',
   lectura_km: 'Lectura de km',
+  dias_descontados: 'Días descontados',
 };
 const DETAIL_KEY = { porcentaje: 'porcentaje', devolver: 'a devolver', pagado: 'pagado', regla: 'cancelación', factura: 'factura', modo: 'modo', status: 'estado', source: 'origen', contrato: 'contrato', km: 'km', combustible: 'combustible', cargos: 'cargos' };
 
@@ -3556,7 +3574,7 @@ function logDetail(d) {
     const o = JSON.parse(d);
     return typeof o === 'object' && o
       ? Object.entries(o)
-          .map(([k, v]) => `${DETAIL_KEY[k] || k}: ${k === 'combustible' ? `${v}/8` : ['cargos', 'devolver', 'pagado'].includes(k) ? money(v) : k === 'porcentaje' ? `${v} %` : STATUS_LABEL[v] || v}`)
+          .map(([k, v]) => `${DETAIL_KEY[k] || k}: ${k === 'combustible' ? `${v}/8` : ['cargos', 'devolver', 'pagado', 'importe'].includes(k) ? money(v) : k === 'porcentaje' ? `${v} %` : STATUS_LABEL[v] || v}`)
           .join(' · ')
       : String(o);
   } catch {
@@ -3988,6 +4006,7 @@ function rentalCardHtml(r) {
     }
     <div class="actions no-print" style="margin-top:12px">
       <button class="btn small" type="button" data-act="fine">Cargar multa</button>
+      ${isAdmin() && r.periods.length && !(r.contract && r.contract.closed_at) ? '<button class="btn small" type="button" data-act="freeDays">Descontar días</button>' : ''}
       ${open ? '<button class="btn small" type="button" data-act="km">Registrar km</button>' : ''}
       ${open && isAdmin() && r.periods.length ? '<button class="btn small" type="button" data-act="start">Corregir inicio</button>' : ''}
     </div></div>`;

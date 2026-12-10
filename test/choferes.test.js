@@ -477,3 +477,35 @@ test('Panel de Floty: una agencia nueva puede arrancar como "autos para trabajo"
   assert.equal(getSetting(platform.get(turismo.company.id).db, 'business_mode'), 'turismo');
   assert.equal(platform.stats(trabajo.company.id).business_mode, 'choferes');
 });
+
+test('descontar días (el auto estuvo roto): valen 0, bajan la deuda sin pasar por la caja, quedan en el historial y la renovación sigue al precio', () => {
+  const { db, cat, vehicle, customer } = fleet();
+  setSetting(db, 'rent_period', 'dia');
+  const r = R.createReservation(db, { customer_id: customer, category_id: cat, vehicle_id: vehicle, pickup_at: '2026-11-01T10:00', return_at: '2026-11-02T10:00', status: 'confirmada' });
+  R.checkout(db, r.id, { out_at: '2026-11-01T10:00', out_km: 50000, out_fuel: 8 }, 1);
+  C.renew(db, r.id, '2026-11-06T12:00'); // del 01 al 06: 6 días a 20.000
+  const before = R.getReservation(db, r.id);
+  assert.equal(before.total, 120000);
+
+  assert.throws(() => C.freeDays(db, before, { from: '2026-11-03', to: '2026-11-04' }, 1), /motivo/);
+  assert.throws(() => C.freeDays(db, before, { from: '2026-11-04', to: '2026-11-03', reason: 'x' }, 1), /Fechas/);
+  assert.throws(() => C.freeDays(db, before, { from: '2026-12-01', to: '2026-12-02', reason: 'x' }, 1), /No hay días/);
+  assert.deepEqual(C.freeDays(db, before, { from: '2026-11-03', to: '2026-11-04', reason: 'Auto en el taller' }, 1), { periods: 2, amount: 40000 });
+
+  const after = R.getReservation(db, r.id);
+  assert.deepEqual(after.periods.map((p) => p.amount), [20000, 20000, 0, 0, 20000, 20000]);
+  assert.equal(after.total, 80000);
+  assert.equal(after.balance.pending - after.late_fee.total, 80000);
+  assert.ok(after.late_fee.days < before.late_fee.days, 'los días descontados no suman atraso');
+  assert.equal(after.payments.length, 0, 'no es un cobro: la caja no se toca');
+  const log = after.log.find((l) => l.action === 'dias_descontados');
+  assert.deepEqual(JSON.parse(log.detail), { desde: '2026-11-03', hasta: '2026-11-04', periodos: 2, importe: 40000, motivo: 'Auto en el taller' });
+  assert.equal(C.dashboardChoferes(db, R.getReservation, '2026-11-06').owing[0].days_owed, 4);
+  // Volver a descontar los mismos días no hace nada.
+  assert.throws(() => C.freeDays(db, after, { from: '2026-11-03', to: '2026-11-04', reason: 'x' }, 1), /No hay días/);
+
+  // Descontar el último día no deja en 0 los que siguen.
+  C.freeDays(db, after, { from: '2026-11-06', reason: 'Sigue en el taller' }, 1);
+  C.renew(db, r.id, '2026-11-08T12:00');
+  assert.deepEqual(R.getReservation(db, r.id).periods.slice(-3).map((p) => p.amount), [0, 20000, 20000]);
+});

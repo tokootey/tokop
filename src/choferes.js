@@ -207,11 +207,14 @@ function renew(db, reservationId, now = nowLocal(), userId = null) {
   const rest = period === 'dia' && cat && cat.rest_day_rate > 0;
   // Con precio propio del auto, cada renovación va a ese precio (si la agencia lo cambia, el período siguiente ya sale con el nuevo).
   const car = cat && rentalRate(db, cat, period, settings.holidays);
+  // Un día descontado (freeDays) vale 0: el siguiente vuelve al último precio cobrado.
+  const paidLast = db.prepare('SELECT amount FROM rental_periods WHERE reservation_id = ? AND amount > 0 ORDER BY n DESC LIMIT 1').get(reservationId);
+  const base = (prev) => prev.amount || (paidLast ? paidLast.amount : 0);
   const amountAfter = (prev, start) => {
     if (car) return car(start);
-    if (!rest) return prev.amount;
+    if (!rest) return base(prev);
     if (isRestDay(start, settings.holidays)) return cat.rest_day_rate;
-    return isRestDay(prev.start_at, settings.holidays) ? cat.daily_rate : prev.amount;
+    return isRestDay(prev.start_at, settings.holidays) ? cat.daily_rate : base(prev);
   };
   const ins = db.prepare('INSERT INTO rental_periods (reservation_id, n, start_at, end_at, amount) VALUES (?, ?, ?, ?, ?)');
   const logIns = db.prepare("INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, 'renovado', ?)");
@@ -310,6 +313,35 @@ function addCharge(db, r, input, userId) {
 }
 
 /**
+ * Descontar días (por ejemplo, el auto estuvo en el taller): los períodos que empiezan entre esas fechas pasan a valer 0,
+ * como el día libre del chofer. Baja lo que debe y el total del alquiler, sin pasar por la caja ni sumar atraso.
+ * shortcut: solo los períodos ya abiertos (hasta hoy); si el auto sigue roto, descontar de nuevo los días siguientes.
+ */
+function freeDays(db, r, input, userId) {
+  const from = String(input.from || '').slice(0, 10);
+  const to = String(input.to || from).slice(0, 10);
+  const reason = String(input.reason || '').trim().slice(0, 200);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) fail(400, 'Fechas inválidas');
+  if (!reason) fail(400, 'Falta el motivo');
+  if (r.contract && r.contract.closed_at) fail(409, 'El contrato ya está cerrado');
+  const periods = db.prepare('SELECT n, amount FROM rental_periods WHERE reservation_id = ? AND amount > 0 AND substr(start_at, 1, 10) BETWEEN ? AND ?').all(r.id, from, to);
+  if (!periods.length) fail(400, 'No hay días cobrados entre esas fechas');
+  const amount = round2(periods.reduce((a, p) => a + p.amount, 0));
+  tx(db, () => {
+    db.prepare('UPDATE rental_periods SET amount = 0 WHERE reservation_id = ? AND amount > 0 AND substr(start_at, 1, 10) BETWEEN ? AND ?').run(r.id, from, to);
+    syncReservation(db, r.id);
+    // Ya devuelto: el total final del contrato también baja.
+    db.prepare('UPDATE contracts SET final_total = final_total - ? WHERE reservation_id = ? AND final_total IS NOT NULL').run(amount, r.id);
+    db.prepare("INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, 'dias_descontados', ?)").run(
+      r.id,
+      userId || null,
+      JSON.stringify({ desde: from, hasta: to, periodos: periods.length, importe: amount, motivo: reason }),
+    );
+  });
+  return { periods: periods.length, amount };
+}
+
+/**
  * Autos que necesitan service por kilómetros: el último del taller más el intervalo o, si no hay ninguno cargado,
  * el próximo múltiplo (60.000, 70.000…). Aparecen cuando les quedan 500 km o menos.
  */
@@ -353,4 +385,4 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
   return { owing, license_expired, service_due: serviceDue(db, branch) };
 }
 
-module.exports = { PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, openPeriods, renew, renewDue, restart, kmReading, addCharge, dashboardChoferes, serviceDue };
+module.exports = { PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, openPeriods, renew, renewDue, restart, kmReading, addCharge, freeDays, dashboardChoferes, serviceDue };
