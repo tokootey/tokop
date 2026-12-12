@@ -15,6 +15,7 @@ const delivery = require('../delivery');
 const whatsapp = require('../whatsapp');
 const neopayment = require('../neopayment');
 const reminders = require('../reminders');
+const payproofs = require('../payproofs');
 const { cashDay } = require('../cash');
 const { fail, normDateTime, nowLocal, parseLocal, fmtLocal, toCsv, dmy, hm, toAgency, compactDoc, docSql } = require('../util');
 
@@ -218,6 +219,10 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   router.post('/reservations/:id/docs-link', (req, res) => res.json(delivery.docsLink(db, req.params.id)));
   router.post('/reservations/:id/return-link', (req, res) => res.json(delivery.returnLink(db, req.params.id)));
   router.post('/reservations/:id/card-link', (req, res) => res.json(delivery.cardLink(db, req.params.id)));
+  // Link de pagos del chofer: sube sus comprobantes y la agencia los confirma desde Hoy.
+  router.post('/reservations/:id/pay-proof-link', (req, res) => res.json(payproofs.link(db, req.params.id)));
+  router.post('/pay-proofs/:id/confirm', (req, res) => res.json(payproofs.confirm(db, req.params.id, req.body || {}, req.user.id)));
+  router.post('/pay-proofs/:id/reject', (req, res) => res.json(payproofs.reject(db, req.params.id, req.body || {}, req.user.id)));
   // Link de pago del banco por lo que falta pagar; si ya lo pagó, el cobro entra en este momento.
   router.post('/reservations/:id/pay-link', async (req, res) => res.json(await neopayment.link(db, req.params.id, req, publicQuery)));
   // Conductor adicional; con importe, queda además como cargo de la reserva.
@@ -528,7 +533,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
         maintenance_open: db.prepare(`SELECT COUNT(*) AS n FROM maintenance m JOIN vehicles v ON v.id = m.vehicle_id WHERE m.status = 'abierto'${atV}`).get().n,
       },
       setup: setupSteps(db),
-      choferes: choferes.isChoferes(getSettings(db)) ? choferes.dashboardChoferes(db, R.getReservation, today, branch) : null,
+      choferes: choferes.isChoferes(getSettings(db)) ? { ...choferes.dashboardChoferes(db, R.getReservation, today, branch), proofs: payproofs.pending(db) } : null,
     });
   });
 

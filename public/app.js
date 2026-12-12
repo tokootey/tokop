@@ -1949,6 +1949,29 @@ document.addEventListener('click', async (e) => {
   }
 });
 
+// Comprobantes del link de pagos (pantalla Hoy): confirmar registra el pago; rechazar se lo avisa al chofer en su link.
+document.addEventListener('click', (e) => {
+  const ok = e.target.closest('[data-proof-ok]');
+  const no = e.target.closest('[data-proof-no]');
+  if (ok)
+    openModal(
+      `Confirmar pago · ${ok.dataset.who}`,
+      formHtml([{ name: 'amount', label: 'Importe que entró (corregilo si el comprobante dice otro)', type: 'number', required: true, full: true }], { amount: ok.dataset.amount }) +
+        '<p class="muted">Queda registrado como pago con la cuenta que eligió el chofer. Si es la semana adelantada con descuento, el descuento se aplica solo.</p>',
+      async (d) => {
+        await POST(`/pay-proofs/${ok.dataset.proofOk}/confirm`, d);
+        toast('Pago registrado');
+        route();
+      },
+    );
+  if (no)
+    openModal('Rechazar comprobante', formHtml([{ name: 'reason', label: 'Motivo (lo ve el chofer en su link)', full: true }], {}), async (d) => {
+      await POST(`/pay-proofs/${no.dataset.proofNo}/reject`, d);
+      toast('Comprobante rechazado');
+      route();
+    });
+});
+
 /** La tarjeta que dejó el cliente: identifica la tarjeta, no permite cobrar. */
 function clientCardHtml(r) {
   if (choferesMode() || ['cancelada', 'no_show'].includes(r.status)) return '';
@@ -3256,6 +3279,13 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       openModal(`Link de pago · ${r.code}`, sendStep('Pago de la reserva', 'Cuando el cliente pague, el cobro entra solo y la reserva queda confirmada.', r, payLinkMessage(r, c.url), c.url));
     },
     depositLink: () => openModal(`Link de garantía · ${r.code}`, sendStep('Garantía', 'El cliente ya pagó la reserva: mandale el link para dejar la garantía.', r, depositLinkMessage(r), state.settings.deposit_link_url)),
+    payProofs: async () => {
+      const c = await run(() => POST(`/reservations/${r.id}/pay-proof-link`));
+      if (!c) return;
+      const link = clientLink('pagos', c.pay_token);
+      const text = `Hola ${String(r.customer_name || '').split(' ')[0]}! En este link ves lo que te toca pagar y subís el comprobante de cada transferencia. Guardalo, es siempre el mismo: ${link}`;
+      openModal(`Link de pagos · ${r.code}`, sendStep('Link de pagos del chofer', 'Es siempre el mismo link. Los comprobantes que suba aparecen en Hoy para que los confirmes; recién ahí cuenta el pago.', r, text, link));
+    },
     docsLink: async () => {
       const c = await run(() => POST(`/reservations/${r.id}/docs-link`));
       if (!c) return;
@@ -3667,7 +3697,7 @@ function invoicesCardHtml(r) {
 }
 
 /* ---------- Fotos y documentación del alquiler ---------- */
-const STAGE_LABEL = { entrega: 'Entrega', devolucion: 'Devolución', contrato: 'Contratos', firmado: 'Contrato firmado en papel', otro: 'Otros documentos' };
+const STAGE_LABEL = { entrega: 'Entrega', devolucion: 'Devolución', contrato: 'Contratos', firmado: 'Contrato firmado en papel', otro: 'Otros documentos', comprobante: 'Comprobantes de pago del chofer' };
 
 /**
  * Cargos sueltos de la reserva (conductor adicional y otros): están en el saldo, así que también van en el contrato,
@@ -3837,7 +3867,7 @@ async function fileUrl(id) {
 
 function filesCardHtml(r) {
   r.files = r.files || [];
-  const groups = ['entrega', 'devolucion', 'contrato', 'firmado', 'otro']
+  const groups = ['entrega', 'devolucion', 'contrato', 'firmado', 'otro', 'comprobante']
     .map((stage) => {
       const list = r.files.filter((f) => f.stage === stage);
       if (!list.length && !['entrega', 'devolucion'].includes(stage)) return '';
@@ -4077,6 +4107,7 @@ function rentalCardHtml(r) {
       <button class="btn small" type="button" data-act="fine">Cargar multa</button>
       ${isAdmin() && r.periods.length && !(r.contract && r.contract.closed_at) ? '<button class="btn small" type="button" data-act="freeDays">Descontar días</button>' : ''}
       ${open ? '<button class="btn small" type="button" data-act="km">Registrar km</button>' : ''}
+      ${open ? '<button class="btn small" type="button" data-act="payProofs">Link de pagos del chofer</button>' : ''}
       ${open && isAdmin() && r.periods.length ? '<button class="btn small" type="button" data-act="start">Corregir inicio</button>' : ''}
     </div></div>`;
 }
@@ -4086,6 +4117,13 @@ function choferesCards(c) {
   const card = (title, rows) => (rows.length ? `<div class="card"><h2>${title} <span class="count">${rows.length}</span></h2><div class="daylist">${rows.join('')}</div></div>` : '');
   const over = c.owing.filter((r) => r.days_owed > 3);
   return [
+    card(
+      'Comprobantes para revisar',
+      (c.proofs || []).map(
+        (p) =>
+          `<div class="dayrow"><span class="plate">${esc(p.vehicle_plate || '')}</span><div><a href="#/reservas/${p.reservation_id}"><b>${esc(p.customer_name)}</b></a><small>${esc(p.method)} · ${fmtDT(p.created_at)}</small></div><div><small>Pagó</small><b>${money(p.amount)}</b></div><div class="actions">${p.file_id ? `<a class="btn small" href="/api/files/${p.file_id}" target="_blank" rel="noopener">Ver comprobante</a>` : ''}<button class="btn small ok" type="button" data-proof-ok="${p.id}" data-amount="${p.amount}" data-who="${esc(p.customer_name)}">Confirmar</button><button class="btn small danger" type="button" data-proof-no="${p.id}">Rechazar</button></div></div>`,
+      ),
+    ),
     over.length
       ? `<div class="notice error"><b>${over.length === 1 ? '1 chofer debe' : `${over.length} choferes deben`} más de 3 ${periodWord(2)}:</b> ${over
           .map((r) => `<a href="#/reservas/${r.id}">${esc(r.customer_name)}</a> (${num(r.days_owed)})`)
@@ -8088,7 +8126,84 @@ async function cardPage() {
   });
 }
 
+/** /pagos/<código>: el chofer ve lo que le toca pagar y sube el comprobante. Cuenta cuando la agencia lo confirma. */
+async function payProofsPage() {
+  const url = `/api/public/entrega/pagos/${encodeURIComponent(location.pathname.split('/')[2] || '')}`;
+  let d;
+  try {
+    const res = await fetch(url + empresaQuery());
+    d = await res.json();
+    if (!res.ok) throw new Error(d.error);
+  } catch {
+    linkGone('Tus pagos');
+    return;
+  }
+  state.settings = { ...state.settings, currency: d.currency, locale: d.locale };
+  document.title = `${d.company} · Tus pagos`;
+  const word = { dia: 'por día', semana: 'por semana', mes: 'por mes', '12h': 'por turno' }[d.period] || '';
+  const STATUS = { pendiente: ['En revisión', 'muted'], confirmado: ['Confirmado ✓', 'ok'], rechazado: ['Rechazado', 'error'] };
+  const render = () => {
+    const waiting = d.proofs.filter((p) => p.status === 'pendiente').reduce((a, p) => a + p.amount, 0);
+    const balance =
+      d.pending > 0.005
+        ? `<p class="pub-big error">Te toca pagar ${money(d.pending)}</p>`
+        : `<p class="pub-big ok">${d.paid_until ? `Tenés pagado hasta el ${fmtDT(d.paid_until)}` : 'Estás al día'}</p>${d.pending < -0.005 ? `<small class="muted">Saldo a favor: ${money(-d.pending)}</small>` : ''}`;
+    return `<div class="pub-head"><h1>Hola ${esc(d.first_name)}</h1><p>${esc(d.company)} · ${esc(d.plate || d.code)}</p></div>
+      <div class="card stack">${balance}
+        ${d.rate ? `<small class="muted">Tu alquiler: ${money(d.rate)} ${word}.</small>` : ''}
+        ${d.week ? `<small>Pagando la semana adelantada desde el ${fmtD(d.week.from)}: ${money(d.week.net)} (${d.week.pct}% menos).</small>` : ''}
+        ${waiting ? `<small class="muted">Tenés ${money(waiting)} en revisión: cuando la agencia lo confirme, se descuenta de lo que debés.</small>` : ''}
+      </div>
+      <form class="card qr" id="pp-form">
+        <h2>Subir comprobante</h2>
+        <label>Importe que transferiste<input name="amount" type="number" min="1" step="0.01" required inputmode="decimal"/></label>
+        <label>¿A qué cuenta?<select name="method" required>${d.methods.length > 1 ? '<option value=""></option>' : ''}${d.methods.map((m) => `<option>${esc(m)}</option>`).join('')}</select></label>
+        <label>Foto o PDF del comprobante<input name="file" type="file" accept="image/*,application/pdf" required/></label>
+        <button class="btn primary big" type="submit">Enviar</button>
+        <p class="error" id="pp-err" role="status"></p>
+      </form>
+      ${
+        d.proofs.length
+          ? `<div class="card"><h2>Lo que subiste</h2>${d.proofs
+              .map((p) => `<p>${fmtDT(p.created_at)} · ${esc(p.method)} · <b>${money(p.amount)}</b> · <span class="${STATUS[p.status][1]}">${STATUS[p.status][0]}</span>${p.reason ? ` <small class="muted">(${esc(p.reason)})</small>` : ''}</p>`)
+              .join('')}</div>`
+          : ''
+      }`;
+  };
+  const page = publicPage(render());
+  const bind = () => {
+    const form = $('#pp-form', page);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = $('#pp-err', page);
+      const btn = $('[type=submit]', form);
+      const f = form.file.files[0];
+      err.textContent = '';
+      btn.disabled = true;
+      btn.textContent = 'Enviando…';
+      try {
+        const blob = f.type === 'application/pdf' ? f : await shrinkImage(f);
+        const q = `${empresaQuery() ? `${empresaQuery()}&` : '?'}amount=${encodeURIComponent(form.amount.value)}&method=${encodeURIComponent(form.method.value)}`;
+        const res = await fetch(url + q, { method: 'POST', headers: { 'Content-Type': blob.type || f.type || 'application/octet-stream' }, body: blob });
+        const r = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(r.error || 'No se pudo enviar. Probá de nuevo.');
+        d = r;
+        page.innerHTML = render();
+        page.appendChild(languageSwitch());
+        page.insertAdjacentHTML('afterbegin', '<p class="notice ok">Recibimos tu comprobante. Cuando la agencia lo confirme, se descuenta de lo que debés.</p>');
+        window.scrollTo(0, 0);
+        bind();
+      } catch (ex) {
+        err.textContent = ex.message;
+        btn.disabled = false;
+        btn.textContent = 'Enviar';
+      }
+    });
+  };
+  bind();
+}
+
 const PUBLIC_PAGES = { '/reservar': bookingPage, '/como-funciona': howItWorksPage };
-const TOKEN_PAGES = [[/^\/hotel\/[\w-]+$/, hotelPage], [/^\/firmar\/[\w-]+$/, signPage], [/^\/fotos\/[\w-]+$/, photosPage], [/^\/devolucion\/[\w-]+$/, returnPage], [/^\/datos\/[\w-]+$/, docsPage],[/^\/tarjeta\/[\w-]+$/, cardPage]];
+const TOKEN_PAGES = [[/^\/hotel\/[\w-]+$/, hotelPage], [/^\/firmar\/[\w-]+$/, signPage], [/^\/fotos\/[\w-]+$/, photosPage], [/^\/devolucion\/[\w-]+$/, returnPage], [/^\/datos\/[\w-]+$/, docsPage],[/^\/tarjeta\/[\w-]+$/, cardPage], [/^\/pagos\/[\w-]+$/, payProofsPage]];
 const publicPath = location.pathname.replace(/\/+$/, '');
 (PUBLIC_PAGES[publicPath] || (TOKEN_PAGES.find(([re]) => re.test(publicPath)) || [])[1] || startSession)();

@@ -360,7 +360,7 @@ function createApp(db, options = {}) {
   // y, sin esto, una versión nueva tardaba ese tiempo en verse. Cambia en cada arranque (cada publicación reinicia).
   const assetV = Date.now().toString(36);
   const indexHtml = () => fs.readFileSync(indexFile, 'utf8').replace(/(src|href)="\/(app\.js|i18n\.js|contract-pdf\.js|styles\.css)"/g, `$1="/$2?v=${assetV}"`);
-  app.get(/^\/(firmar|fotos|devolucion|tarjeta|datos|hotel|reservar)(\/|$)/, (req, res) => {
+  app.get(/^\/(firmar|fotos|devolucion|tarjeta|datos|pagos|hotel|reservar)(\/|$)/, (req, res) => {
     let name = '';
     try {
       const c = platform ? platform.byHost(req.hostname) || (req.query.empresa && platform.bySlug(String(req.query.empresa))) || platform.principal() : null;

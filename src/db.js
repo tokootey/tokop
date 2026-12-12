@@ -330,6 +330,22 @@ CREATE TABLE IF NOT EXISTS rental_km (
 );
 CREATE INDEX IF NOT EXISTS ix_rental_km ON rental_km(reservation_id);
 
+-- Comprobantes que sube el chofer desde su link de pagos: cuentan como pago recién cuando la agencia los confirma.
+CREATE TABLE IF NOT EXISTS pay_proofs (
+  id INTEGER PRIMARY KEY,
+  reservation_id INTEGER NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
+  amount REAL NOT NULL,
+  method TEXT,
+  file_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'pendiente',
+  payment_id INTEGER,
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  decided_at TEXT,
+  decided_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_pay_proofs ON pay_proofs(status, reservation_id);
+
 CREATE TABLE IF NOT EXISTS expenses (
   id INTEGER PRIMARY KEY,
   vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE CASCADE,
@@ -811,11 +827,12 @@ function migrate(db) {
   if (!has('vehicles', 'service_due')) db.exec('ALTER TABLE vehicles ADD COLUMN service_due TEXT');
   if (!has('vehicles', 'service_every_km')) db.exec('ALTER TABLE vehicles ADD COLUMN service_every_km INTEGER NOT NULL DEFAULT 0');
   // Entrega express: dónde quedó el auto y el link para que el cliente suba las fotos de la devolución.
-  for (const col of ['left_place', 'return_token', 'pre_delivery', 'docs_token']) {
+  for (const col of ['left_place', 'return_token', 'pre_delivery', 'docs_token', 'pay_token']) {
     if (!has('delivery_links', col)) db.exec(`ALTER TABLE delivery_links ADD COLUMN ${col} TEXT`);
   }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS ix_delivery_return ON delivery_links(return_token)');
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS ix_delivery_docs ON delivery_links(docs_token)');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS ix_delivery_pay ON delivery_links(pay_token)'); // link de pagos del chofer
   // La sucursal de ejemplo "Entrega en hotel" duplicaba la opción Hotel: se apaga una sola vez (sus reservas viejas quedan igual;
   // si la agencia la vuelve a activar, no se toca más).
   if (!getSetting(db, 'migracion_sucursal_hotel')) {

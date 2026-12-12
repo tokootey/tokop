@@ -1024,3 +1024,9 @@ input[aria-invalid="true"] { border-color: #c62828 !important; box-shadow: 0 0 0
 .vcard-photo { width: 100%; height: 150px; object-fit: cover; border-radius: 12px; }
 .car-photo { width: 116px; height: 82px; object-fit: cover; border-radius: 10px; flex: none; }
 .car-photo + .car-info { flex: 1; }
+
+/* Link de pagos del chofer */
+.pub-big { font-size: 1.5rem; font-weight: 700; margin: 0; }
+.pub span.ok, .pub p.ok { color: #0f6e43; }
+.notice.ok { background: #dcfce7; color: #166534; }
+.pub .card > small { display: block; margin-top: 6px; }
