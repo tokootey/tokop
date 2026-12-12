@@ -69,6 +69,7 @@ function getReservation(db, id) {
     .all(r.id);
   Object.assign(r, choferes.rentalExtras(db, r));
   r.balance = balance(r);
+  r.discount_offers = choferes.discountOffers(db, r);
   r.log = db
     .prepare('SELECT l.*, u.name AS user_name FROM reservation_log l LEFT JOIN users u ON u.id = l.user_id WHERE reservation_id = ? ORDER BY l.id')
     .all(r.id);
@@ -604,7 +605,7 @@ const CUSTOMER_REQUIRED = [
 
 /** Choferes con turnos: el auto sigue en la calle con el chofer del otro turno (no se libera al devolver uno). */
 const otherShiftOut = (db, vehicleId, reservationId) =>
-  !!db.prepare("SELECT 1 FROM reservations WHERE vehicle_id = ? AND id <> ? AND status = 'en_curso' AND shift IS NOT NULL").get(vehicleId, reservationId);
+  db.prepare("SELECT id FROM reservations WHERE vehicle_id = ? AND id <> ? AND status = 'en_curso' AND shift IS NOT NULL").get(vehicleId, reservationId);
 
 function checkoutCheck(db, r, input, userId) {
   if (!['pendiente', 'confirmada'].includes(r.status)) fail(409, 'La reserva no está en condiciones de ser entregada');
@@ -652,6 +653,9 @@ function checkout(db, id, input, userId) {
     ).run(r.id, number, normDateTime(input.out_at) || nowLocal(), outKm, outFuel, outPanapass, input.out_notes || null, userId || null, JSON.stringify({ out: input.damages || [] }));
     db.prepare("UPDATE reservations SET status = 'en_curso', vehicle_id = ?, updated_at = ? WHERE id = ?").run(vehicleId, nowLocal(), r.id);
     if (choferes.isChoferes(getSettings(db))) choferes.openPeriods(db, r, normDateTime(input.out_at) || nowLocal());
+    // Con turnos, lo que anduvo el auto desde la última lectura es del chofer que ya lo tenía.
+    const other = r.shift && outKm > db.prepare('SELECT km FROM vehicles WHERE id = ?').get(vehicleId).km && otherShiftOut(db, vehicleId, r.id);
+    if (other) choferes.kmReading(db, getReservation(db, other.id), outKm, userId, normDateTime(input.out_at) || nowLocal());
     db.prepare("UPDATE vehicles SET status = 'alquilado', km = ?, fuel = ?, panapass = ? WHERE id = ?").run(outKm, outFuel, outPanapass, vehicleId);
     log(db, r.id, userId, 'entregado', { contrato: number, km: outKm, combustible: outFuel });
   });
@@ -717,10 +721,11 @@ function checkin(db, id, input, userId) {
     // Con la misma tolerancia de horas que el alquiler por días: devolverlo un rato tarde no abre otra semana.
     const grace = Number(getSettings(db).grace_hours) || 0;
     choferes.renew(db, r.id, fmtLocal(new Date(parseLocal(inAt).getTime() - grace * 3600000)), userId);
-    choferes.kmReading(db, r, inKm, userId);
+    choferes.kmReading(db, r, inKm, userId, inAt);
     r = getReservation(db, r.id);
   }
   const charges = computeReturnCharges(db, r, r.contract, { ...input, in_km: inKm, in_fuel: inFuel, in_at: inAt }, { byPeriods });
+  if (r.shift_km) charges.km_driven = r.shift_km.total; // con turnos, los del chofer y no los del auto
   const finalTotal = round2(r.total + charges.total);
   const inPanapass = balanceOf(input.in_panapass);
   const returnBranch = input.return_branch_id || r.return_branch_id || r.pickup_branch_id;
@@ -804,12 +809,20 @@ function addPayment(db, id, input, userId) {
   const part = kind === 'pago' && given && paymentTools(db) ? Number(input.deposit_part) : 0;
   if (!(part >= 0) || part > amount + 0.005) fail(400, 'La parte de garantía tiene que ser un importe entre 0 y el total cobrado');
   const rent = round2(amount - part);
+  // Descuento por forma de pago (choferes): lo calcula el sistema; el que cobra solo elige cuál.
+  const offer = input.discount ? r.discount_offers.find((o) => o.key === input.discount) : null;
+  if (input.discount) {
+    if (kind !== 'pago' || !offer) fail(409, 'Ese descuento no corresponde: el chofer debe días de antes o el alquiler cambió. Recargá la página.');
+    if (offer.key === 'dia' && method !== 'efectivo') fail(400, 'El descuento por día es solo pagando en efectivo');
+    if (rent < offer.net - 0.005) fail(400, `Para ese descuento tiene que pagar ${offer.net}`);
+  }
   const put = (k, a) =>
     db
       .prepare('INSERT INTO payments (reservation_id, kind, method, amount, reference, created_by, notes, branch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(r.id, k, method, a, input.reference || null, userId || null, [notes, part > 0 ? `Parte de un cobro de ${round2(amount)}` : null].filter(Boolean).join(' · ') || null, branch);
   tx(db, () => {
-    if (rent > 0) put(kind, rent);
+    const paid = rent > 0 ? put(kind, rent) : null;
+    if (offer && paid) choferes.addDiscount(db, r, offer, Number(paid.lastInsertRowid), userId);
     if (part > 0) put('garantia', round2(part));
     // Recargo de PayPal: se anota aparte, entra a caja y no descuenta de la deuda.
     const pct = Number(getSettings(db).paypal_surcharge_pct) || 0;
@@ -897,6 +910,7 @@ function voidPayment(db, id, paymentId, input, userId) {
         'INSERT INTO payments_voided (payment_id, reservation_id, kind, method, amount, reference, notes, branch_id, created_by, created_at, voided_by, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       ).run(x.id, x.reservation_id, x.kind, x.method, x.amount, x.reference, x.notes, x.branch_id, x.created_by, x.created_at, userId || null, reason);
       db.prepare('DELETE FROM payments WHERE id = ?').run(x.id);
+      db.prepare("DELETE FROM rental_charges WHERE reservation_id = ? AND kind = 'descuento' AND reference = ?").run(x.reservation_id, choferes.discountRef(x.id));
     }
     log(db, p.reservation_id, userId, 'pago_anulado', `${p.kind} ${p.method || 'efectivo'} ${p.amount}: ${reason}`);
   });

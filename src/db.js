@@ -317,6 +317,19 @@ CREATE TABLE IF NOT EXISTS rental_charges (
 );
 CREATE INDEX IF NOT EXISTS ix_rental_charges ON rental_charges(reservation_id);
 
+-- Turnos: el cuentakilómetros es del auto, así que cada lectura le anota al chofer solo lo que anduvo desde la lectura anterior.
+CREATE TABLE IF NOT EXISTS rental_km (
+  id INTEGER PRIMARY KEY,
+  reservation_id INTEGER NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
+  vehicle_id INTEGER NOT NULL,
+  at TEXT NOT NULL,
+  week INTEGER NOT NULL,
+  reading INTEGER NOT NULL,
+  km INTEGER NOT NULL,
+  created_by INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_rental_km ON rental_km(reservation_id);
+
 CREATE TABLE IF NOT EXISTS expenses (
   id INTEGER PRIMARY KEY,
   vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE CASCADE,
@@ -550,6 +563,8 @@ const DEFAULT_SETTINGS = {
   extra_pay_methods: '', // medios de pago propios de la agencia, uno por renglón: se suman a los del país al registrar un cobro
   late_fee_per_day: '0', // recargo por cada día de atraso en el pago
   late_grace_days: '0', // días de tolerancia antes de cobrar el recargo
+  cash_day_discount_pct: '0', // cobrando por día: descuento (%) al chofer que paga el día en efectivo
+  week_ahead_discount_pct: '0', // cobrando por día: descuento (%) al que paga 7 días por adelantado, con cualquier medio
   holidays: '', // feriados, DD/MM/AAAA separados por coma: en choferes llevan la tarifa de domingos; en turismo, la de feriado si holiday_rates_on = '1' (ahí también valen rangos DD/MM/AAAA-DD/MM/AAAA)
   weekend_rates_on: '0', // '1': retirando viernes, sábado o domingo por hasta 5 días se cobra la tarifa de fin de semana de la categoría
   holiday_rates_on: '0', // '1': los días feriados se cobran con la tarifa de feriado de la categoría
