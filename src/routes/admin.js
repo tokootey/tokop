@@ -104,6 +104,7 @@ function adminRoutes(db, { emailTaken = () => false, publicQuery = '' } = {}) {
     for (const k of ['young_driver_age', 'young_driver_fee']) if (body[k] !== undefined && !(Number(body[k]) >= 0)) fail(400, 'La edad y el recargo por conductor menor tienen que ser números positivos');
     for (const k of ['late_hour_fee', 'late_hour_max', 'km_limit_max_days', 'cancel_day_fee_hours']) if (body[k] !== undefined && body[k] !== null && !(Number(body[k]) >= 0)) fail(400, 'El precio de la hora de más, las horas y los días tienen que ser números positivos');
     for (const k of ['late_fee_per_day', 'late_grace_days']) if (body[k] !== undefined && !(Number(body[k]) >= 0)) fail(400, 'El recargo y la tolerancia tienen que ser números positivos');
+    for (const k of ['cash_day_discount_pct', 'week_ahead_discount_pct']) if (body[k] !== undefined && !(Number(body[k]) >= 0 && Number(body[k]) <= 100)) fail(400, 'El descuento tiene que ser un porcentaje entre 0 y 100');
     const hrs = (k) => (body[k] !== undefined ? Number(body[k]) : Number(getSettings(db)[k]));
     for (const k of ['refund_full_hours', 'refund_partial_hours', 'refund_partial_pct']) {
       if (body[k] !== undefined && !(Number(body[k]) >= 0)) fail(400, 'Los valores de la política de devolución tienen que ser números positivos');

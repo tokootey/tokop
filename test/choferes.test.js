@@ -224,6 +224,100 @@ test('turnos: dos choferes comparten el auto, cada uno con su precio, su precio 
   assert.throws(() => R.createReservation(db, { ...base, customer_id: noche, pickup_at: '2026-11-20T07:00', return_at: '2026-11-27T07:00', shift: 'noche' }), /cobran por día/);
 });
 
+test('descuentos por forma de pago: el día en efectivo y la semana por adelantado', () => {
+  const { db, cat, vehicle, customer } = fleet();
+  setSetting(db, 'rent_period', 'dia');
+  setSetting(db, 'pay_modes', '1');
+  setSetting(db, 'late_fee_per_day', '1000');
+  setSetting(db, 'late_grace_days', '0');
+  const start = daysAgo(0);
+  const r = R.createReservation(db, { customer_id: customer, category_id: cat, vehicle_id: vehicle, pickup_at: start, return_at: C.addPeriod(start, 'dia'), status: 'confirmada', shift: 'manana', day_rate: 50000 });
+  R.checkout(db, r.id, { out_at: start, out_km: 50000, out_fuel: 8 }, 1);
+  assert.deepEqual(R.getReservation(db, r.id).discount_offers, [], 'sin porcentajes cargados no cambia nada');
+
+  setSetting(db, 'cash_day_discount_pct', '5');
+  setSetting(db, 'week_ahead_discount_pct', '10');
+  const offers = (x) => R.getReservation(db, r.id).discount_offers.map((o) => [o.key, o.gross, o.net, o.started])[x];
+  assert.deepEqual(offers(0), ['dia', 50000, 47500, true]);
+  assert.deepEqual(offers(1), ['semana', 350000, 315000, true]);
+  // Una multa no le saca el descuento ni entra en la cuenta.
+  C.addCharge(db, r, { amount: 8000 }, 1);
+  assert.deepEqual(offers(0), ['dia', 50000, 47500, true]);
+
+  assert.throws(() => R.addPayment(db, r.id, { amount: 47500, method: 'transferencia', discount: 'dia' }, 1), /efectivo/);
+  assert.throws(() => R.addPayment(db, r.id, { amount: 47000, method: 'efectivo', discount: 'dia' }, 1), /tiene que pagar 47500/);
+  const paid = R.addPayment(db, r.id, { amount: 47500, method: 'efectivo', discount: 'dia' }, 1);
+  assert.equal(paid.balance.pending, 8000, 'queda solo la multa');
+  assert.equal(paid.charges.find((c) => c.kind === 'descuento').amount, -2500);
+  // Días después: no figura atrasado por los 2.500 que no pagó.
+  const later = fmtLocal(new Date(Date.now() + 2 * 86400000));
+  const cover = [{ kind: 'pago', at: start, amount: 47500 }, { kind: 'pago', at: start, amount: 2500 }];
+  assert.equal(C.lateFee(paid.periods, cover, { late_fee_per_day: '1000', late_grace_days: '0' }, later).days, 0);
+  assert.equal(paid.late_fee.total, 0);
+
+  // La semana que sigue, por transferencia: 7 días desde mañana.
+  const week = R.addPayment(db, r.id, { amount: 315000, method: 'transferencia', discount: 'semana' }, 1);
+  assert.equal(week.balance.pending, 8000 - 350000, 'queda con los 7 días a favor, al precio completo');
+  assert.equal(week.discount_offers.find((o) => o.key === 'dia'), undefined, 'ya tiene los próximos días pagos');
+
+  // Anular el pago saca también su descuento.
+  setSetting(db, 'payment_tools', '1');
+  const last = week.payments.find((p) => p.amount === 315000);
+  const voided = R.voidPayment(db, r.id, last.id, { reason: 'prueba' }, 1);
+  assert.equal(voided.balance.pending, 8000);
+  assert.equal(voided.charges.filter((c) => c.kind === 'descuento').length, 1);
+});
+
+test('descuentos: si debe días de antes no hay; el día libre y el precio de fin de semana entran en la semana', () => {
+  const { db, cat, vehicle, customer } = fleet();
+  setSetting(db, 'rent_period', 'dia');
+  setSetting(db, 'pay_modes', '1');
+  setSetting(db, 'late_fee_per_day', '0');
+  setSetting(db, 'cash_day_discount_pct', '5');
+  setSetting(db, 'week_ahead_discount_pct', '10');
+  const start = daysAgo(2);
+  const r = R.createReservation(db, { customer_id: customer, category_id: cat, vehicle_id: vehicle, pickup_at: start, return_at: C.addPeriod(start, 'dia'), status: 'confirmada', shift: 'manana', day_rate: 50000, weekend_rate: 60000, rest_weekday: '2' });
+  R.checkout(db, r.id, { out_at: start, out_km: 50000, out_fuel: 8 }, 1);
+  C.renew(db, r.id);
+  const now = R.getReservation(db, r.id);
+  assert.deepEqual(now.discount_offers, [], 'debe de antes');
+  assert.throws(() => R.addPayment(db, r.id, { amount: 1, discount: 'dia' }, 1), /no corresponde/);
+  // Al día: cualquier semana tiene 3 días a 60.000, 3 a 50.000 y el martes libre.
+  const ok = R.addPayment(db, r.id, { amount: now.balance.pending }, 1);
+  assert.equal(ok.discount_offers.find((o) => o.key === 'semana').gross, 330000);
+});
+
+test('km por turno: cada chofer suma solo lo que anduvo en el suyo y paga lo que pasa de su semana', () => {
+  const { db, cat, vehicle, customer } = fleet();
+  setSetting(db, 'rent_period', 'dia');
+  setSetting(db, 'pay_modes', '1');
+  db.prepare('UPDATE categories SET km_per_period = 250, extra_km_rate = 250 WHERE id = ?').run(cat);
+  const noche = Number(db.prepare("INSERT INTO customers (full_name, doc_number, phone, address, birth_date, license_expiry) VALUES ('Chofer Noche', '2', '+54 9 11 5555 0001', 'Calle 2', '1990-01-01', '2099-01-01')").run().lastInsertRowid);
+  const base = { category_id: cat, vehicle_id: vehicle, status: 'confirmada', day_rate: 50000 };
+  const m = R.createReservation(db, { ...base, customer_id: customer, pickup_at: '2026-11-09T07:00', return_at: '2026-11-10T07:00', shift: 'manana' });
+  const n = R.createReservation(db, { ...base, customer_id: noche, pickup_at: '2026-11-09T19:00', return_at: '2026-11-10T19:00', shift: 'noche' });
+  R.checkout(db, m.id, { out_at: '2026-11-09T07:00', out_km: 50000, out_fuel: 8 }, 1);
+  R.checkout(db, n.id, { out_at: '2026-11-09T19:00', out_km: 50300, out_fuel: 8 }, 1); // los 300 son del de la mañana
+  C.renew(db, m.id, '2026-11-18T08:00');
+  C.renew(db, n.id, '2026-11-18T08:00');
+  const read = (r, km, at) => C.kmReading(db, R.getReservation(db, r.id), km, 1, at);
+  const total = (r) => R.getReservation(db, r.id).shift_km.total;
+
+  assert.equal(read(n, 50500, '2026-11-10T07:00'), null);
+  assert.deepEqual([total(m), total(n)], [300, 200]);
+  // Pasar los 250 de un día no cobra nada: cuentan los 1.750 de la semana.
+  assert.equal(read(m, 51900, '2026-11-11T18:00'), null);
+  assert.equal(total(m), 1700);
+  assert.deepEqual(read(m, 52000, '2026-11-12T18:00'), { km: 50, amount: 12500 });
+  assert.deepEqual(read(m, 52010, '2026-11-13T18:00'), { km: 10, amount: 2500 }, 'solo lo nuevo, no otra vez los 50');
+  assert.equal(read(m, 52500, '2026-11-16T18:00'), null, 'semana nueva: empieza de cero');
+  assert.equal(R.getReservation(db, n.id).charges.length, 0, 'al de la noche no le cobra los del otro');
+
+  const back = R.checkin(db, n.id, { in_at: '2026-11-17T07:00', in_km: 52600, in_fuel: 8 }, 1);
+  assert.equal(back.contract.charges.km_driven, 300, 'los del chofer, no los 2.300 del auto');
+  assert.equal(back.shift_km.last.reading, 52600);
+});
+
 test('corregir el inicio de un alquiler en curso: se rearman los días desde la fecha nueva y no figura como "vuelve hoy"', async () => {
   const { db, cat, vehicle, customer } = fleet();
   setSetting(db, 'rent_period', 'dia');

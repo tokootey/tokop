@@ -296,6 +296,8 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   router.post('/reservations/:id/km', (req, res) => {
     const r = rentalOf(req.params.id);
     if (r.status !== 'en_curso') fail(409, 'El auto no está alquilado');
+    // Con turnos, una lectura menor a la última del auto es un error de tipeo: le quedaría al otro chofer.
+    if (r.shift && Number((req.body || {}).km) < r.vehicle_km) fail(400, `El auto ya tiene cargados ${r.vehicle_km} km: la lectura no puede ser menor`);
     const charge = choferes.kmReading(db, r, (req.body || {}).km, req.user.id);
     R.log(db, r.id, req.user.id, 'lectura_km', { km: Number(req.body.km), excedente: charge ? charge.km : 0 });
     res.json({ ...R.getReservation(db, r.id), km_charge: charge });

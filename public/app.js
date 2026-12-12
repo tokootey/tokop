@@ -2976,6 +2976,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         },
       ),
     pay: () => {
+      const offers = r.discount_offers || [];
       openModal(
         'Registrar movimiento',
         formHtml(
@@ -2987,6 +2988,14 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
               type: 'select',
               options: [...payMethods(), ...(choferesMode() ? [['repuesto', 'repuesto o arreglo que pagó el chofer']] : [])],
               required: true,
+            },
+            {
+              name: 'discount',
+              label: 'Descuento',
+              type: 'select',
+              options: [...offers.map((o) => [o.key, `${o.key === 'dia' ? `Paga el día ${fmtD(o.from)} en efectivo` : `Paga la semana adelantada desde el ${fmtD(o.from)}`}: ${o.pct}% menos · cobrale ${money(o.net)}`])],
+              full: true,
+              when: () => offers.length > 0,
             },
             { name: 'amount', label: 'Importe', type: 'number', required: true },
             { name: 'deposit_part', label: 'De ese importe, es garantía (si pagó alquiler y garantía juntos)', type: 'number', when: () => payToolsOn() },
@@ -3017,6 +3026,25 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         note.textContent = on ? `Con PayPal se suma ${pct}%: cobrale ${money(Number(form.amount.value) * (1 + pct / 100))}` : '';
       };
       form.addEventListener('input', show);
+      // Descuento por forma de pago: en efectivo ya viene puesto el del día; al elegir otro, el importe cambia solo.
+      if (form.discount) {
+        form.discount.options[0].text = 'Sin descuento';
+        const apply = () => {
+          const o = offers.find((x) => x.key === form.discount.value);
+          form.amount.value = o ? o.net : r.balance.pending > 0 ? r.balance.pending : '';
+          show();
+        };
+        const day = offers.some((o) => o.key === 'dia' && o.started);
+        const auto = () => {
+          if (form.discount.value === 'semana' && form.kind.value === 'pago') return;
+          form.discount.value = day && form.method.value === 'efectivo' && form.kind.value === 'pago' ? 'dia' : '';
+          apply();
+        };
+        form.discount.addEventListener('change', apply);
+        form.method.addEventListener('change', auto);
+        form.kind.addEventListener('change', auto);
+        auto();
+      }
       show();
     },
     edit: () =>
@@ -3085,7 +3113,10 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     km: () =>
       openModal(
         'Registrar kilometraje',
-        `<p class="muted">Si pasó los km incluidos (${num(Number(r.category_km_per_period) || 0)} por ${periodWord(1)}), se cobra el excedente.</p>${formHtml([{ name: 'km', label: 'Km que marca hoy el auto', type: 'number', required: true }], { km: r.vehicle_km })}`,
+        r.shift_km
+          ? `<p class="muted">Cargalo cuando termina su turno: le cuentan los km desde la última lectura del auto${r.shift_km.last ? ` (<b>${num(r.shift_km.last.reading)} km</b>, ${esc(r.shift_km.last.name)}, ${fmtDT(r.shift_km.last.at)})` : ''}.${r.shift_km.included ? ` Tiene ${num(r.shift_km.included)} km por semana y lleva ${num(r.shift_km.week)}.` : ''}</p>
+             ${r.shift_km.last && r.shift_km.last.same ? '<p class="notice warn">La última lectura también es de este chofer. Si el auto lo usó el del otro turno, cargá primero la lectura del otro.</p>' : ''}${formHtml([{ name: 'km', label: 'Km que marca hoy el auto', type: 'number', required: true }], { km: r.vehicle_km })}`
+          : `<p class="muted">Si pasó los km incluidos (${num(Number(r.category_km_per_period) || 0)} por ${periodWord(1)}), se cobra el excedente.</p>${formHtml([{ name: 'km', label: 'Km que marca hoy el auto', type: 'number', required: true }], { km: r.vehicle_km })}`,
         async (d) => {
           const res = await POST(`/reservations/${r.id}/km`, d);
           toast(res.km_charge ? `Se pasó ${num(res.km_charge.km)} km: se cobran ${money(res.km_charge.amount)}` : 'Km registrados: está dentro de lo incluido');
@@ -3980,7 +4011,8 @@ const PAYMENT_KINDS = { pago: 'Pago', devolucion: 'Devolución de dinero', garan
 function rentalCardHtml(r) {
   const open = r.status === 'en_curso';
   if (!r.periods.length && !r.charges.length && !(choferesMode() && open)) return '';
-  const kindLabel = { multa: 'Multa', otro: 'Cargo', km: '' };
+  const kindLabel = { multa: 'Multa', otro: 'Cargo', km: '', descuento: 'Descuento' };
+  const km = r.shift_km;
   return `<div class="card"><h2>Alquiler por ${periodWord(1)}</h2>
     ${termsText(r) ? `<p><b>${esc(termsText(r))}</b></p>` : ''}
     ${
@@ -3992,14 +4024,15 @@ function rentalCardHtml(r) {
         : ''
     }
     ${r.late_fee.total ? `<p><b class="error">Recargo por atraso en el pago: ${plural(r.late_fee.days, 'día', 'días')} · ${money(r.late_fee.total)}</b></p>` : ''}
-    <h3 style="margin-top:12px">Multas y cargos</h3>
+    ${km ? `<p>Km de esta semana: <b>${num(km.week)}${km.included ? ` de ${num(km.included)}` : ''}</b>${km.included && km.week > km.included ? ' <span class="badge">se pasó</span>' : ''}</p>` : ''}
+    <h3 style="margin-top:12px">Multas, cargos y descuentos</h3>
     ${
       r.charges.length
         ? `<table class="breakdown"><tbody>${r.charges
             .map(
               (x) =>
                 `<tr><td>${fmtD(x.date)} · ${esc([kindLabel[x.kind] ?? x.kind, x.description].filter(Boolean).join(' '))}${x.reference ? ` <small class="muted">${esc(x.reference)}</small>` : ''}</td>
-                <td class="right nowrap">${money(x.amount)}${isAdmin() && settingOn('driver_charges') && !(r.contract && r.contract.closed_at) ? ` <button class="btn small no-print" type="button" data-edit-charge="${x.id}">Corregir</button>` : ''}${isAdmin() ? ` <button class="btn small danger no-print" type="button" data-del-charge="${x.id}" aria-label="Borrar cargo">×</button>` : ''}</td></tr>`,
+                <td class="right nowrap">${money(x.amount)}${isAdmin() && x.kind !== 'descuento' && settingOn('driver_charges') && !(r.contract && r.contract.closed_at) ? ` <button class="btn small no-print" type="button" data-edit-charge="${x.id}">Corregir</button>` : ''}${isAdmin() ? ` <button class="btn small danger no-print" type="button" data-del-charge="${x.id}" aria-label="Borrar cargo">×</button>` : ''}</td></tr>`,
             )
             .join('')}</tbody></table>`
         : '<p class="muted">Sin multas ni cargos.</p>'
@@ -4082,7 +4115,7 @@ function contractTermsList(r, lang = LANG) {
         : '',
       kilometraje:
         kmP > 0
-          ? `El kilometraje incluido es de ${num(kmP)} km por ${periodWord(1)}; cada kilómetro adicional se cobra ${money(r.category_extra_km_rate)}.`
+          ? `El kilometraje incluido es de ${r.shift ? `${num(kmP * 7)} km por semana` : `${num(kmP)} km por ${periodWord(1)}`}; cada kilómetro adicional se cobra ${money(r.category_extra_km_rate)}.`
           : 'El kilometraje es libre.',
     });
   }
@@ -5442,7 +5475,7 @@ on(/^\/tarifas$/, async (view) => {
         { name: 'monthly_rate', label: 'Tarifa mensual (choferes)', type: 'number', default: 0, when: () => choferesMode() },
         { name: 'deposit', label: 'Garantía', type: 'number', default: 0 },
         { name: 'km_per_day', label: 'Km incluidos por día (0 = libres)', type: 'number', default: 0 },
-        { name: 'km_per_period', label: 'Km incluidos por período de alquiler (choferes, 0 = libres)', type: 'number', default: 0, when: () => choferesMode() },
+        { name: 'km_per_period', label: payModes() ? 'Km incluidos por día (0 = libres; 1.750 por semana son 250)' : 'Km incluidos por período de alquiler (choferes, 0 = libres)', type: 'number', default: 0, when: () => choferesMode() },
         { name: 'rest_day_rate', label: 'Tarifa domingos y feriados (cobro por día, 0 = la diaria)', type: 'number', default: 0, when: () => choferesMode() },
         { name: 'extra_km_rate', label: 'Precio km excedente', type: 'number', default: 0 },
         { name: 'fuel_charge', label: 'Cargo por cada 1/8 de combustible faltante (0 = el general)', type: 'number', default: 0 },
@@ -5883,6 +5916,8 @@ on(/^\/config$/, async (view) => {
       { name: 'rent_period', label: 'Se cobra por adelantado y se renueva cada', type: 'select', required: true, options: [['dia', 'Día'], ['semana', 'Semana'], ['mes', 'Mes']], when: () => choferesMode() },
       { name: 'late_fee_per_day', label: 'Recargo por cada día de atraso en el pago', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
       { name: 'late_grace_days', label: 'Días de tolerancia antes del recargo', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
+      { name: 'cash_day_discount_pct', label: 'Descuento por pagar el día en efectivo (%)', type: 'number', attrs: 'min="0" max="100"', when: () => choferesMode() && state.settings.rent_period === 'dia' },
+      { name: 'week_ahead_discount_pct', label: 'Descuento por pagar la semana por adelantado (%)', type: 'number', attrs: 'min="0" max="100"', when: () => choferesMode() && state.settings.rent_period === 'dia' },
       { name: 'holidays', label: 'Feriados con tarifa de domingo (DD/MM/AAAA, separados por coma)', full: true, when: () => choferesMode() },
       { name: 'company_tax_id', label: `${s.tax_id_label || 'CUIT'} de la empresa` },
       { name: 'company_phone', label: 'Teléfono' },
