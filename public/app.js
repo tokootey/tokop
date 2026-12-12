@@ -5366,6 +5366,11 @@ document.addEventListener('click', (e) => {
 });
 
 /* ---------- Gastos de cada auto (modo choferes): se restan en la caja de Estadísticas. ---------- */
+// Los rubros propios de la agencia (Configuración) van antes de "Otro", que queda último.
+const expenseKinds = () => {
+  const own = String(state.settings.extra_expense_kinds || '').split('\n').map((m) => m.trim().slice(0, 40)).filter(Boolean).map((m) => [m, m]);
+  return [...EXPENSE_KINDS.slice(0, -1), ...own.filter(([m]) => !EXPENSE_KINDS.some(([k, l]) => k === m || l === m)), EXPENSE_KINDS[EXPENSE_KINDS.length - 1]];
+};
 const EXPENSE_KINDS = [
   ['taller', 'Taller / mecánico'],
   ['repuestos', 'Repuestos'],
@@ -5401,7 +5406,7 @@ on(
     fields: [
       { name: 'date', label: 'Fecha', type: 'date', required: true },
       { name: 'vehicle_id', label: 'Auto (vacío = gasto general)', type: 'select', options: () => expenseVehicles.map((v) => [v.id, [v.plate, v.brand, v.model].filter(Boolean).join(' · ')]) },
-      { name: 'kind', label: 'Tipo', type: 'select', required: true, options: EXPENSE_KINDS, default: 'taller' },
+      { name: 'kind', label: 'Tipo', type: 'select', required: true, options: expenseKinds, default: 'taller' },
       { name: 'amount', label: 'Importe', type: 'number', required: true },
       { name: 'description', label: 'Detalle', full: true },
     ],
@@ -5960,6 +5965,7 @@ on(/^\/config$/, async (view) => {
       { name: 'company_address', label: 'Dirección', full: true },
       { name: 'contract_front_notes', label: 'Avisos de la primera hoja del contrato (salen recuadrados arriba, debajo de los datos de la empresa: multas, kilometraje, devolución del depósito, teléfonos de asistencia…)', type: 'textarea', full: true, rows: 4, when: () => !choferesMode() },
       { name: 'extra_pay_methods', label: 'Otros medios de pago (uno por renglón; aparecen al registrar un cobro)', type: 'textarea', full: true, rows: 3 },
+      { name: 'extra_expense_kinds', label: 'Otros rubros de gastos (uno por renglón; aparecen al cargar un gasto)', type: 'textarea', full: true, rows: 3 },
       { name: 'currency', label: 'Moneda', type: 'select', options: CURRENCIES, required: true },
       { name: 'tax_name', label: 'Nombre del impuesto (IVA, IGV, ITBIS, IGIC…)' },
       { name: 'tax_rate', label: 'Impuesto %', type: 'number' },
