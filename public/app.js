@@ -3047,7 +3047,9 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       }
       show();
     },
-    edit: () =>
+    edit: () => {
+      const cur = r.extras || [];
+      const shown = new Set(); // seguros y adicionales que se pueden cambiar en esta ventana
       openModal(
         `Modificar ${r.code}`,
         formHtml(
@@ -3070,14 +3072,48 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           ],
           { ...r, no_deposit: r.pricing && r.pricing.no_deposit ? 1 : 0 },
         ),
-        async (d) => {
+        async (d, form) => {
           const body = { ...d, category_id: Number(d.category_id), recalculate: !!d.recalculate, ...(d.no_deposit !== undefined ? { no_deposit: !!d.no_deposit } : {}), ...(d.express !== undefined ? { express: !!d.express } : {}) };
           if (body.category_id !== r.category_id) body.vehicle_id = null;
+          // Seguro y adicionales: se mandan sólo si cambiaron; lo que no se muestra acá (recargos, hotel) queda como estaba.
+          const sel = $('[data-edit-ins]', form);
+          const boxes = $$('[data-edit-addon]', form);
+          if (sel || boxes.length) {
+            const after = [
+              ...cur.filter((e) => !shown.has(e.extra_id)),
+              ...(sel && Number(sel.value) ? [{ extra_id: Number(sel.value), quantity: 1 }] : []),
+              ...boxes.filter((x) => x.checked).map((x) => ({ extra_id: Number(x.dataset.editAddon), quantity: (cur.find((e) => e.extra_id === Number(x.dataset.editAddon)) || {}).quantity || 1 })),
+            ];
+            const ids = (l) => l.map((e) => e.extra_id).sort().join();
+            if (ids(after) !== ids(cur)) {
+              body.extras = after;
+              // Con precio acordado o del cotizador el sistema no recalcula el total: se le suma (o resta) la diferencia, igual que en saveSurcharges.
+              if (r.pricing && r.pricing.calculated_total !== undefined && body.price_override == null && !body.recalculate) {
+                const sum = (l) => l.reduce((a, e) => a + insurancePrice(state.extras.find((x) => x.id === e.extra_id) || { price: 0 }, r.days) * (e.quantity || 1), 0);
+                const tax = r.pricing.tax_included || !r.pricing.tax_rate ? 1 : 1 + r.pricing.tax_rate / 100;
+                body.price_override = Math.max(0, r.total + (sum(after) - sum(cur)) * tax);
+              }
+            }
+          }
           await PUT(`/reservations/${r.id}`, body);
           toast('Reserva modificada');
           reload();
         },
-      ),
+      );
+      if (choferesMode()) return;
+      const price = (x) => (x.price ? ` (+${money(x.price)}${x.charge_type === 'dia' ? '/día' : ''})` : '');
+      const has = resInsurance(r);
+      const ins = insurances();
+      if (has && !ins.some((x) => x.id === has.extra_id)) ins.push(state.extras.find((x) => x.id === has.extra_id)); // el que tiene, aunque ya no esté activo
+      const addons = state.extras.filter((x) => (x.active || cur.some((e) => e.extra_id === x.id)) && !['seguro', 'recargo'].includes(x.kind) && String(x.code).toUpperCase() !== 'HOTEL');
+      ins.concat(addons).forEach((x) => shown.add(x.id));
+      if (!shown.size) return;
+      $('#modal-body [name=notes]').closest('label').insertAdjacentHTML(
+        'beforebegin',
+        `${ins.length ? `<label class="full">Seguro<select data-edit-ins><option value="">Sin seguro</option>${ins.map((x) => `<option value="${x.id}"${has && has.extra_id === x.id ? ' selected' : ''}>${esc(x.name)}${price(x)}</option>`).join('')}</select></label>` : ''}
+         ${addons.length ? `<div class="full"><small class="muted">Adicionales</small><div class="actions" style="margin-top:6px">${addons.map((x) => `<label class="check"><input type="checkbox" data-edit-addon="${x.id}"${cur.some((e) => e.extra_id === x.id) ? ' checked' : ''}/> ${esc(x.name)} <small class="muted">${price(x)}</small></label>`).join('')}</div></div>` : ''}`,
+      );
+    },
     fine: () => {
       openModal(
         choferesMode() ? 'Cargar multa o cargo' : 'Sumar un cargo o recargo',
