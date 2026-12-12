@@ -603,3 +603,47 @@ test('descontar días (el auto estuvo roto): valen 0, bajan la deuda sin pasar p
   C.renew(db, r.id, '2026-11-08T12:00');
   assert.deepEqual(R.getReservation(db, r.id).periods.slice(-3).map((p) => p.amount), [0, 20000, 20000]);
 });
+
+test('link de pagos del chofer: sube el comprobante, cuenta cuando la agencia lo confirma y el descuento de la semana se aplica solo', () => {
+  const P = require('../src/payproofs');
+  const { db, cat, vehicle, customer } = fleet();
+  setSetting(db, 'rent_period', 'dia');
+  setSetting(db, 'week_ahead_discount_pct', '10');
+  setSetting(db, 'extra_pay_methods', 'Bancon flota\nBrubank');
+  setSetting(db, 'pay_modes', '1');
+  const start = daysAgo(0);
+  const r = R.createReservation(db, { customer_id: customer, category_id: cat, vehicle_id: vehicle, pickup_at: start, return_at: C.addPeriod(start, 'dia'), status: 'confirmada', day_rate: 50000, shift: 'manana' });
+  assert.throws(() => P.link(db, r.id), /auto entregado/);
+  R.checkout(db, r.id, { out_at: start, out_km: 50000, out_fuel: 8 }, 1);
+  const { pay_token } = P.link(db, r.id);
+  assert.equal(P.link(db, r.id).pay_token, pay_token, 'es siempre el mismo link');
+
+  const v = P.view(db, pay_token);
+  assert.equal(v.pending, 50000);
+  assert.deepEqual(v.methods, ['Bancon flota', 'Brubank']);
+  assert.equal(v.week.net, 315000);
+  assert.throws(() => P.view(db, 'otro'), /no está disponible/);
+  assert.throws(() => P.uploadTarget(db, pay_token, { amount: '0', method: 'Brubank' }), /importe/);
+  assert.throws(() => P.uploadTarget(db, pay_token, { amount: '100', method: 'Otro banco' }), /cuenta/);
+
+  // Subido no cuenta: sigue debiendo hasta que la agencia lo confirma.
+  const t = P.uploadTarget(db, pay_token, { amount: '315000', method: 'Bancon flota' });
+  const id = P.addProof(db, t.r, { amount: t.amount, method: t.method, fileId: null });
+  assert.equal(P.view(db, pay_token).pending, 50000);
+  assert.equal(P.pending(db)[0].customer_name, 'Chofer Prueba');
+
+  const done = P.confirm(db, id, {}, 1);
+  assert.equal(done.payments[0].method, 'Bancon flota');
+  assert.equal(done.charges.find((c) => c.kind === 'descuento').amount, -35000, 'la semana adelantada lleva su 10%');
+  assert.ok(done.balance.pending < 0, 'queda a favor: los otros 6 días todavía no se sumaron');
+  assert.equal(P.view(db, pay_token).paid_until, C.addPeriod(start, 'semana'), 'el link muestra hasta cuándo tiene pagado');
+  assert.throws(() => P.confirm(db, id, {}, 1), /ya se revisó/);
+  assert.equal(P.pending(db).length, 0);
+
+  // Rechazado: no se registra nada y el chofer ve el motivo.
+  const id2 = P.addProof(db, t.r, { amount: 1000, method: 'Brubank', fileId: null });
+  P.reject(db, id2, { reason: 'No llegó la transferencia' }, 1);
+  const last = P.view(db, pay_token).proofs[0];
+  assert.deepEqual([last.status, last.reason], ['rechazado', 'No llegó la transferencia']);
+  assert.equal(R.getReservation(db, r.id).payments.length, 1);
+});

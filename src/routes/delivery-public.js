@@ -5,6 +5,7 @@ const express = require('express');
 const { getSetting, zoned } = require('../db');
 const { fail } = require('../util');
 const D = require('../delivery');
+const P = require('../payproofs');
 const { sendStored, uploadedType, saveReservationFile, saveCustomerDocument, MAX_PDF } = require('./files');
 
 /** Páginas del cliente sin usuario: firmar el contrato, ver las fotos de la entrega, subir las de la devolución y dejar la tarjeta. El código del link es la llave. */
@@ -54,6 +55,25 @@ function deliveryPublicRoutes(db, uploadsDir) {
       const name = `Cliente: ${String(req.query.name || 'foto').replace(/[\\/\r\n]/g, '_').slice(0, 100)}`;
       const file = saveReservationFile(db, uploadsDir, r.id, { stage: 'devolucion', name, mime, body: req.body });
       res.status(201).json({ id: file.id });
+    },
+  );
+  // Link de pagos del chofer: ve lo que debe y sube el comprobante (foto) con el importe y la cuenta.
+  router.get('/pagos/:token', (req, res) => res.json(P.view(db, req.params.token)));
+  router.post(
+    '/pagos/:token',
+    (req, _res, next) => {
+      P.uploadTarget(db, req.params.token, req.query); // antes de leer el archivo
+      next();
+    },
+    express.raw({ type: () => true, limit: MAX_PDF }),
+    zoned(db),
+    (req, res) => {
+      const { r, amount, method } = P.uploadTarget(db, req.params.token, req.query);
+      const mime = uploadedType(req);
+      if (!mime.startsWith('image/') && mime !== 'application/pdf') fail(415, 'Subí una foto o el PDF del comprobante');
+      const file = saveReservationFile(db, uploadsDir, r.id, { stage: 'comprobante', name: `Comprobante ${method} ${amount}`, mime, body: req.body });
+      P.addProof(db, r, { amount, method, fileId: file.id });
+      res.status(201).json(P.view(db, req.params.token));
     },
   );
   router.get('/fotos/:token/:id', (req, res) => {
