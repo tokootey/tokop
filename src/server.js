@@ -22,9 +22,17 @@ const server = createApp(db, { platform }).listen(port, () => {
 
 // Recordatorios de entrega: cada 10 minutos, en todas las agencias que lo tengan activado.
 const { sendDue } = require('./reminders');
+const paylinks = require('./paylinks');
 const { withZone } = require('./util');
 setInterval(() => {
   for (const { db: agency } of platform.databases()) withZone(getSetting(agency, 'timezone'), () => sendDue(agency)).catch((e) => console.error('Recordatorios:', e.message));
+  // Links de pagos de los choferes, a la hora de su turno.
+  for (const c of platform.list()) {
+    const { db: agency } = platform.get(c.id);
+    // Mismo link que arma el panel: con ?empresa= salvo dominio propio o la empresa principal.
+    const slug = c.domain || c.principal ? null : c.slug;
+    withZone(getSetting(agency, 'timezone'), () => paylinks.sendDue(agency, { address: c.address, slug })).catch((e) => console.error('Links de pagos:', e.message));
+  }
 }, 10 * 60 * 1000).unref();
 
 server.on('error', (err) => {
