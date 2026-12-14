@@ -187,7 +187,7 @@ function adminRoutes(db, { emailTaken = () => false, publicQuery = '' } = {}) {
       quote_price_source: s.quote_price_source,
       quote_auto_confirm: s.quote_auto_confirm,
       // El token nunca vuelve al navegador: solo si está cargado.
-      whatsapp: { phone_id: s.wa_phone_id, template: s.wa_template, lang: s.wa_template_lang, has_token: Boolean(s.wa_token), reminder_auto: s.reminder_auto === '1' },
+      whatsapp: { phone_id: s.wa_phone_id, template: s.wa_template, lang: s.wa_template_lang, has_token: Boolean(s.wa_token), reminder_auto: s.reminder_auto === '1', paylink_auto: s.paylink_auto === '1', paylink_time_manana: s.paylink_time_manana, paylink_time_noche: s.paylink_time_noche, connected: whatsapp.configured(s) },
       mapping: getMapping(db),
       webform: {
         enabled: s.webform_enabled === '1',
@@ -248,6 +248,12 @@ function adminRoutes(db, { emailTaken = () => false, publicQuery = '' } = {}) {
       setSetting(db, 'wa_template_lang', String(b.wa_template_lang).trim());
     }
     if (b.reminder_auto !== undefined) setSetting(db, 'reminder_auto', b.reminder_auto ? '1' : '0');
+    if (b.paylink_auto !== undefined) setSetting(db, 'paylink_auto', b.paylink_auto ? '1' : '0');
+    for (const k of ['paylink_time_manana', 'paylink_time_noche']) {
+      if (b[k] === undefined) continue;
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(b[k]))) fail(400, 'Hora del link de pagos inválida (por ejemplo 19:30)');
+      setSetting(db, k, String(b[k]));
+    }
     // Vacío = dejar el que está; "-" = borrarlo.
     if (b.wa_token) setSetting(db, 'wa_token', b.wa_token === '-' ? '' : String(b.wa_token).trim());
     audit(db, req, 'integracion_modificada', Object.keys(b).join(', '));

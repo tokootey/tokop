@@ -640,6 +640,9 @@ const DEFAULT_SETTINGS = {
   callbell_template: '', // identificador de la plantilla aprobada, con una sola variable; vacío = texto libre
   callbell_channel: '', // identificador del canal, si la agencia tiene más de un WhatsApp en Callbell
   reminder_auto: '0', // recordatorio al cliente 12 horas antes de la entrega (src/reminders.js)
+  paylink_auto: '0', // modo choferes: link de pagos diario y saldo después de cada pago, por WhatsApp (src/paylinks.js)
+  paylink_time_manana: '19:30', // hora del link para el turno mañana (y alquileres sin turno)
+  paylink_time_noche: '10:00', // hora del link para el turno noche
   // Formulario web (ej. el cotizador de discoverushuaia.com.ar)
   webform_enabled: '1',
   webform_mapping: JSON.stringify(WEBFORM_MAPPING, null, 2),
@@ -817,6 +820,7 @@ function migrate(db) {
   if (!has('reservations', 'shift')) db.exec('ALTER TABLE reservations ADD COLUMN shift TEXT');
   for (const col of ['day_rate', 'weekend_rate']) if (!has('reservations', col)) db.exec(`ALTER TABLE reservations ADD COLUMN ${col} REAL NOT NULL DEFAULT 0`);
   if (!has('reservations', 'rest_weekday')) db.exec('ALTER TABLE reservations ADD COLUMN rest_weekday INTEGER');
+  if (!has('reservations', 'paylink_sent_on')) db.exec('ALTER TABLE reservations ADD COLUMN paylink_sent_on TEXT'); // día del último link de pagos automático
   // Saldo del Panapass (peajes de Panamá): el del auto, y con cuánto salió y volvió en cada contrato.
   if (!has('vehicles', 'panapass')) db.exec('ALTER TABLE vehicles ADD COLUMN panapass REAL');
   if (!has('vehicles', 'panapass_number')) db.exec('ALTER TABLE vehicles ADD COLUMN panapass_number TEXT');

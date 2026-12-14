@@ -5933,6 +5933,14 @@ on(/^\/cotizador$/, async (view) => {
           <label>Idioma de la plantilla<input name="wa_template_lang" value="${esc(d.whatsapp.lang || 'es')}"/></label>
           <label class="check"><input type="checkbox" name="reminder_auto" ${d.whatsapp.reminder_auto ? 'checked' : ''}/> Mandarle solo al cliente un recordatorio 12 horas antes de la entrega</label>
           <small class="muted">Sin WhatsApp conectado, los recordatorios aparecen en Hoy para mandarlos con un toque.</small>
+          ${
+            choferesMode()
+              ? `<label class="check"><input type="checkbox" name="paylink_auto" ${d.whatsapp.paylink_auto ? 'checked' : ''}/> Mandarle solo a cada chofer el link de pagos con lo que debe, todos los días, y su saldo cada vez que paga</label>
+          <div class="form-grid"><label>Hora del link, turno mañana (y sin turno)<input name="paylink_time_manana" type="time" value="${esc(d.whatsapp.paylink_time_manana || '19:30')}"/></label>
+          <label>Hora del link, turno noche<input name="paylink_time_noche" type="time" value="${esc(d.whatsapp.paylink_time_noche || '10:00')}"/></label></div>
+          <small class="muted">Sale solo si debe algo hasta ese día.${d.whatsapp.connected ? '' : ' Necesita el WhatsApp de la agencia conectado.'}</small>`
+              : ''
+          }
           <p>${d.whatsapp.phone_id && d.whatsapp.has_token && d.whatsapp.template ? badge('confirmada') + ' Conectado' : '<span class="muted">Sin conectar: los mensajes salen con tu WhatsApp, como siempre.</span>'}</p>
           <div class="actions"><button class="btn primary">Guardar</button></div>
         </form>
@@ -8151,7 +8159,9 @@ async function payProofsPage() {
     const waiting = d.proofs.filter((p) => p.status === 'pendiente').reduce((a, p) => a + p.amount, 0);
     const balance =
       d.pending > 0.005
-        ? `<p class="pub-big error">Te toca pagar ${money(d.pending)}</p>`
+        ? d.due_today < d.pending - 0.005
+          ? `<p class="pub-big ${d.due_today > 0.005 ? 'error' : 'ok'}">${d.due_today > 0.005 ? `Debés hasta hoy ${money(d.due_today)}` : 'Hasta hoy estás al día'}</p><small>Con lo que falta de la semana: <b>${money(d.pending)}</b></small>`
+          : `<p class="pub-big error">Te toca pagar ${money(d.pending)}</p>`
         : `<p class="pub-big ok">${d.paid_until ? `Tenés pagado hasta el ${fmtDT(d.paid_until)}` : 'Estás al día'}</p>${d.pending < -0.005 ? `<small class="muted">Saldo a favor: ${money(-d.pending)}</small>` : ''}`;
     return `<div class="pub-head"><h1>Hola ${esc(d.first_name)}</h1><p>${esc(d.company)} · ${esc(d.plate || d.code)}</p></div>
       <div class="card stack">${balance}

@@ -44,6 +44,10 @@ function reservationOf(db, token) {
   return r;
 }
 
+/** Lo que debe hasta hoy: el saldo sin los días que todavía no empezaron (se cargan por adelantado al entregar el auto). */
+const dueToday = (r, now = nowLocal()) =>
+  Math.max(0, Math.min(r.balance.pending, round2(r.balance.pending - r.periods.filter((p) => p.start_at > now).reduce((a, p) => a + p.amount, 0))));
+
 const proofsOf = (db, id) =>
   db.prepare('SELECT id, amount, method, status, reason, created_at, decided_at FROM pay_proofs WHERE reservation_id = ? ORDER BY id DESC LIMIT 10').all(id);
 
@@ -68,6 +72,7 @@ function view(db, token) {
     period,
     rate: last ? last.amount : 0,
     pending: r.balance.pending,
+    due_today: dueToday(r),
     paid_until: paidUntil,
     week: week ? { pct: week.pct, net: week.net, from: week.from } : null,
     methods: methodsOf(s),
@@ -138,4 +143,4 @@ function reject(db, id, input, userId) {
   return { ok: true };
 }
 
-module.exports = { MAX_PENDING, link, view, uploadTarget, addProof, pending, confirm, reject };
+module.exports = { MAX_PENDING, dueToday, link, view, uploadTarget, addProof, pending, confirm, reject };

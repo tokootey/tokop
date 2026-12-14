@@ -16,6 +16,7 @@ const whatsapp = require('../whatsapp');
 const neopayment = require('../neopayment');
 const reminders = require('../reminders');
 const payproofs = require('../payproofs');
+const paylinks = require('../paylinks');
 const { cashDay } = require('../cash');
 const { fail, normDateTime, nowLocal, parseLocal, fmtLocal, toCsv, dmy, hm, toAgency, compactDoc, docSql } = require('../util');
 
@@ -221,7 +222,12 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   router.post('/reservations/:id/card-link', (req, res) => res.json(delivery.cardLink(db, req.params.id)));
   // Link de pagos del chofer: sube sus comprobantes y la agencia los confirma desde Hoy.
   router.post('/reservations/:id/pay-proof-link', (req, res) => res.json(payproofs.link(db, req.params.id)));
-  router.post('/pay-proofs/:id/confirm', (req, res) => res.json(payproofs.confirm(db, req.params.id, req.body || {}, req.user.id)));
+  router.post('/pay-proofs/:id/confirm', (req, res) => {
+    const r = payproofs.confirm(db, req.params.id, req.body || {}, req.user.id);
+    const p = db.prepare('SELECT amount FROM pay_proofs WHERE id = ?').get(Number(req.params.id));
+    paylinks.afterPayment(db, r.id, p.amount).catch(() => {}); // el saldo al chofer por WhatsApp, sin hacer esperar a la agencia
+    res.json(r);
+  });
   router.post('/pay-proofs/:id/reject', (req, res) => res.json(payproofs.reject(db, req.params.id, req.body || {}, req.user.id)));
   // Link de pago del banco por lo que falta pagar; si ya lo pagó, el cobro entra en este momento.
   router.post('/reservations/:id/pay-link', async (req, res) => res.json(await neopayment.link(db, req.params.id, req, publicQuery)));
@@ -252,7 +258,11 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     res.json(R.closeContract(db, req.params.id, req.user.id, withDebt));
   });
   // Funciones en prueba: el cobro entra en la caja de la sucursal del usuario, si tiene una asignada.
-  router.post('/reservations/:id/payments', (req, res) => res.json(R.addPayment(db, req.params.id, proOn(db) && req.user.branch_id ? { ...req.body, branch_id: req.user.branch_id } : req.body, req.user.id)));
+  router.post('/reservations/:id/payments', (req, res) => {
+    const r = R.addPayment(db, req.params.id, proOn(db) && req.user.branch_id ? { ...req.body, branch_id: req.user.branch_id } : req.body, req.user.id);
+    if (((req.body || {}).kind || 'pago') === 'pago') paylinks.afterPayment(db, r.id, Number(req.body.amount)).catch(() => {});
+    res.json(r);
+  });
   // Ajuste payment_tools: descontar un cargo de la garantía retenida y anular un movimiento del día (esto último, sólo administradores).
   router.post('/reservations/:id/deposit-charge', (req, res) => res.json(R.chargeDeposit(db, req.params.id, req.body || {}, req.user.id)));
   router.post('/reservations/:id/payments/:payment/void', requireAdmin, (req, res) => res.json(R.voidPayment(db, req.params.id, req.params.payment, req.body || {}, req.user.id)));
