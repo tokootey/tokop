@@ -3606,7 +3606,12 @@ function sendVoucher(r) {
     `<p class="muted">Elegí cómo mandárselo a <b>${esc(r.customer_name)}</b>. Por WhatsApp va un resumen corto; el email y el PDF llevan el voucher completo.</p>
      <div class="stack" style="gap:10px">
        ${canShare ? '<button class="btn primary" type="button" id="v-share">Compartir el PDF (WhatsApp, email…)</button>' : ''}
-       <a class="btn ${canShare ? '' : 'primary'}" href="${esc(wa)}" target="_blank" rel="noopener" id="v-wa">WhatsApp${phone ? ` a ${esc(r.customer_phone)}` : ' (elegís el contacto)'}</a>
+       ${
+         // Con el WhatsApp de la agencia conectado (Callbell o Meta) sale solo, igual que el contrato y los links de pago.
+         state.settings.whatsapp_api && phone
+           ? `<button class="btn ${canShare ? '' : 'primary'}" type="button" data-wa-send="${r.id}" data-text="${esc(text)}" id="v-wa">WhatsApp a ${esc(r.customer_phone)}</button><a class="muted" href="${esc(wa)}" target="_blank" rel="noopener"><small>o mandarlo desde tu WhatsApp</small></a>`
+           : `<a class="btn ${canShare ? '' : 'primary'}" href="${esc(wa)}" target="_blank" rel="noopener" id="v-wa">WhatsApp${phone ? ` a ${esc(r.customer_phone)}` : ' (elegís el contacto)'}</a>`
+       }
        ${hideEmail() && !r.customer_email ? '' : `<a class="btn" href="${esc(mail)}" id="v-mail">Email${r.customer_email ? ` a ${esc(r.customer_email)}` : ' (falta el email del cliente)'}</a>`}
        <button class="btn" type="button" id="v-pdf">Descargar el PDF</button>
      </div>
