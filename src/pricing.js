@@ -150,7 +150,7 @@ function computeQuote(db, input) {
     perDay = periodRate(category, period);
     base = perDay * periods;
     // Si el auto ya está asignado y tiene precio propio, la cotización sale con ese precio.
-    const car = rentalRate(db, input, period, settings.holidays);
+    const car = rentalRate(db, input, period, settings);
     if (car) {
       base = 0;
       for (let i = 0, start = input.pickup_at; i < periods; i++, start = addPeriod(start, period)) base += car(start);

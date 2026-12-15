@@ -832,6 +832,8 @@ function migrate(db) {
   if (!has('reservations', 'express')) db.exec('ALTER TABLE reservations ADD COLUMN express INTEGER NOT NULL DEFAULT 0');
   // Choferes con turnos (src/choferes.js): dos choferes comparten el auto (mañana y noche), cada uno con su precio y su día libre.
   if (!has('reservations', 'shift')) db.exec('ALTER TABLE reservations ADD COLUMN shift TEXT');
+  // Cobro por día: desde qué día va el precio de fin de semana (5 = viernes, 6 = sábado), en la categoría y en el alquiler.
+  for (const t of ['categories', 'reservations']) if (!has(t, 'weekend_from')) db.exec(`ALTER TABLE ${t} ADD COLUMN weekend_from INTEGER NOT NULL DEFAULT 5`);
   for (const col of ['day_rate', 'weekend_rate']) if (!has('reservations', col)) db.exec(`ALTER TABLE reservations ADD COLUMN ${col} REAL NOT NULL DEFAULT 0`);
   if (!has('reservations', 'rest_weekday')) db.exec('ALTER TABLE reservations ADD COLUMN rest_weekday INTEGER');
   if (!has('reservations', 'paylink_sent_on')) db.exec('ALTER TABLE reservations ADD COLUMN paylink_sent_on TEXT'); // día del último link de pagos automático

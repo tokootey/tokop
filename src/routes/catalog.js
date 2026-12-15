@@ -165,7 +165,7 @@ function catalogRoutes(db, { uploadsDir } = {}) {
     '/categories',
     crud(db, {
       table: 'categories',
-      fields: ['code', 'name', 'description', 'daily_rate', 'weekly_rate', 'rate_1', 'rate_6', 'rate_10', 'weekend_rate', 'holiday_rate', 'young_rate', 'no_deposit_fee', 'fuel_charge', 'monthly_rate', 'deposit', 'km_per_day', 'km_per_period', 'rest_day_rate', 'extra_km_rate', 'seats', 'transmission', 'aliases', 'active'],
+      fields: ['code', 'name', 'description', 'daily_rate', 'weekly_rate', 'rate_1', 'rate_6', 'rate_10', 'weekend_rate', 'weekend_from', 'holiday_rate', 'young_rate', 'no_deposit_fee', 'fuel_charge', 'monthly_rate', 'deposit', 'km_per_day', 'km_per_period', 'rest_day_rate', 'extra_km_rate', 'seats', 'transmission', 'aliases', 'active'],
       required: ['code', 'name'],
       order: 'daily_rate',
       adminWrite: true,

@@ -135,20 +135,24 @@ const companySigns = () => String(state.settings.hide_company_signature) !== '1'
 // Turnos (con modalidad de pago): el chofer de la mañana y el de la noche comparten el auto, cada uno con su precio y su día libre.
 const REST_DAYS = [[1, 'Lunes'], [2, 'Martes'], [3, 'Miércoles'], [4, 'Jueves'], [5, 'Viernes'], [6, 'Sábado'], [0, 'Domingo']];
 const SHIFT_LABEL = { manana: 'mañana', noche: 'noche' };
+const WEEKEND_FROM = [['5', 'Viernes a domingo'], ['6', 'Sábado y domingo']];
+const weekendText = (x) => `${Number(x.weekend_from) === 6 ? 'sáb y dom' : 'vie a dom'} ${money(x.weekend_rate)}`;
 const termsFields = () =>
   payModes()
     ? `<label>Turno<select name="shift"><option value="">Auto entero (sin turno)</option><option value="manana">Mañana</option><option value="noche">Noche</option></select></label>
+      <label>Tarifa <small class="muted">(completa los precios)</small><select name="tariff"><option value="">Escribir los precios a mano</option>${state.categories.filter((c) => c.active).map((c) => `<option value="${c.id}">${esc(c.name)} · ${money(c.daily_rate)}${c.weekend_rate > 0 ? ` (${weekendText(c)})` : ''}</option>`).join('')}</select></label>
       <label>Precio por día del chofer <small class="muted">(vacío = el del auto)</small><input type="number" name="day_rate" min="0" step="any"/></label>
-      <label>Precio de viernes a domingo <small class="muted">(vacío = el mismo)</small><input type="number" name="weekend_rate" min="0" step="any"/></label>
+      <label>Precio de fin de semana <small class="muted">(vacío = el mismo)</small><input type="number" name="weekend_rate" min="0" step="any"/></label>
+      <label>Fin de semana<select name="weekend_from">${WEEKEND_FROM.map(([n, d]) => `<option value="${n}">${d}</option>`).join('')}</select></label>
       <label>Día libre <small class="muted">(no se cobra)</small><select name="rest_weekday"><option value="">Ninguno</option>${REST_DAYS.map(([n, d]) => `<option value="${n}">${d}</option>`).join('')}</select></label>`
     : '';
-const termsOf = (f) => (payModes() ? { shift: f.shift || '', day_rate: f.day_rate || '', weekend_rate: f.weekend_rate || '', rest_weekday: f.rest_weekday ?? '' } : {});
+const termsOf = (f) => (payModes() ? { shift: f.shift || '', day_rate: f.day_rate || '', weekend_rate: f.weekend_rate || '', weekend_from: f.weekend_from || '', rest_weekday: f.rest_weekday ?? '' } : {});
 /** "Turno mañana · $ 62.000 por día · vie a dom $ 60.000 · libre los martes" (vacío si el alquiler no tiene nada propio). */
 const termsText = (r) =>
   [
     r.shift ? `Turno ${SHIFT_LABEL[r.shift]}` : '',
     r.day_rate > 0 ? `${money(r.day_rate)} por día` : '',
-    r.weekend_rate > 0 ? `vie a dom ${money(r.weekend_rate)}` : '',
+    r.weekend_rate > 0 ? weekendText(r) : '',
     r.rest_weekday !== null && r.rest_weekday !== undefined ? `libre los ${REST_DAYS.find(([n]) => n === Number(r.rest_weekday))[1].toLowerCase()}` : '',
   ]
     .filter(Boolean)
@@ -1658,6 +1662,13 @@ on(/^\/reservas\/completa(?:\?(.*))?$/, async (view, query) => {
     </form>`;
   const form = $('#new-res');
   formOpenedAt = Date.now();
+  form.tariff?.addEventListener('change', () => {
+    const c = state.categories.find((x) => x.id === Number(form.tariff.value));
+    if (!c) return;
+    form.day_rate.value = c.daily_rate || '';
+    form.weekend_rate.value = c.weekend_rate || '';
+    form.weekend_from.value = c.weekend_from;
+  });
   const pb = form.pickup_branch_id;
   if (state.branch && [...pb.options].some((o) => Number(o.value) === state.branch)) pb.value = state.branch;
   if (preVehicle && preVehicle.branch_id && branchOptions().some(([id]) => id === preVehicle.branch_id)) pb.value = preVehicle.branch_id;
@@ -5711,6 +5722,8 @@ on(/^\/tarifas$/, async (view) => {
         { name: 'rate_6', label: 'Tarifa por día de 6 a 9 días (0 = no usar)', type: 'number', default: 0, when: () => !choferesMode() },
         { name: 'rate_10', label: 'Tarifa por día desde 10 días (0 = no usar)', type: 'number', default: 0, when: () => !choferesMode() },
         { name: 'weekend_rate', label: 'Tarifa por día de fin de semana (0 = no usar)', type: 'number', default: 0, when: () => !choferesMode() },
+        { name: 'weekend_rate', label: 'Precio por día de fin de semana (0 = la diaria)', type: 'number', default: 0, when: () => payModes() },
+        { name: 'weekend_from', label: 'Fin de semana', type: 'select', options: WEEKEND_FROM, default: '5', required: true, when: () => payModes() },
         { name: 'holiday_rate', label: 'Tarifa por día feriado o de temporada alta (0 = no usar)', type: 'number', default: 0, when: () => !choferesMode() },
         { name: 'young_rate', label: 'Tarifa por día para conductor joven (0 = no usar)', type: 'number', default: 0, when: () => !choferesMode() },
         { name: 'no_deposit_fee', label: 'Recargo por día por alquilar sin depósito (0 = no se ofrece)', type: 'number', default: 0, when: () => !choferesMode() },
@@ -5730,7 +5743,7 @@ on(/^\/tarifas$/, async (view) => {
       columns: [
         { label: 'Código', render: (r) => `<b>${esc(r.code)}</b>` },
         { label: 'Nombre', key: 'name' },
-        { label: 'Diaria', render: (r) => money(r.daily_rate) },
+        { label: 'Diaria', render: (r) => money(r.daily_rate) + (payModes() && r.weekend_rate > 0 ? `<br/><small class="muted">${weekendText(r)}</small>` : '') },
         { label: 'Semanal', render: (r) => (r.weekly_rate ? money(r.weekly_rate) : '—') },
         { label: 'Garantía', render: (r) => money(r.deposit) },
         { label: 'Km/día', render: (r) => esc(r.km_per_day || 'Libres') + (r.active ? '' : ' <span class="badge">inactiva</span>') },
