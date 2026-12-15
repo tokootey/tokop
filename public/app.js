@@ -8223,15 +8223,15 @@ async function payProofsPage() {
   const STATUS = { pendiente: ['En revisión', 'muted'], confirmado: ['Confirmado ✓', 'ok'], rechazado: ['Rechazado', 'error'] };
   const render = () => {
     const waiting = d.proofs.filter((p) => p.status === 'pendiente').reduce((a, p) => a + p.amount, 0);
+    const detail = (d.breakdown || []).some((g) => g.key !== 'alquiler') ? `<div>${d.breakdown.map((g) => `<small>• ${esc(g.label)}${g.km ? ` (${num(g.km)} km)` : ''}: <b>${money(g.amount)}</b></small>`).join('<br>')}</div>` : '';
     const balance =
       d.pending > 0.005
         ? d.due_today < d.pending - 0.005
-          ? `<p class="pub-big ${d.due_today > 0.005 ? 'error' : 'ok'}">${d.due_today > 0.005 ? `Debés hasta hoy ${money(d.due_today)}` : 'Hasta hoy estás al día'}</p><small>Con lo que falta de la semana: <b>${money(d.pending)}</b></small>`
-          : `<p class="pub-big error">Te toca pagar ${money(d.pending)}</p>`
+          ? `<p class="pub-big ${d.due_today > 0.005 ? 'error' : 'ok'}">${d.due_today > 0.005 ? `Debés hasta hoy ${money(d.due_today)}` : 'Hasta hoy estás al día'}</p>${detail}<small>Con lo que falta de la semana: <b>${money(d.pending)}</b></small>`
+          : `<p class="pub-big error">Te toca pagar ${money(d.pending)}</p>${detail}`
         : `<p class="pub-big ok">${d.paid_until ? `Tenés pagado hasta el ${fmtDT(d.paid_until)}` : 'Estás al día'}</p>${d.pending < -0.005 ? `<small class="muted">Saldo a favor: ${money(-d.pending)}</small>` : ''}`;
     return `<div class="pub-head"><h1>Hola ${esc(d.first_name)}</h1><p>${esc(d.company)} · ${esc(d.plate || d.code)}</p></div>
       <div class="card stack">${balance}
-        ${(d.breakdown || []).some((g) => g.key !== 'alquiler') ? `<div class="breakdown-lines">${d.breakdown.map((g) => `<small>• ${esc(g.label)}${g.km ? ` (${num(g.km)} km)` : ''}: <b>${money(g.amount)}</b></small>`).join('<br>')}</div>` : ''}
         ${(d.plans || []).map((p) => `<small>Plan de pagos (${esc(p.description)}): vas <b>${p.charged} de ${p.installments}</b> cuotas de ${money(p.each)}.</small>`).join('')}
         ${d.rate ? `<small class="muted">Tu alquiler: ${money(d.rate)} ${word}.</small>` : ''}
         ${d.week ? `<small>Pagando la semana adelantada desde el ${fmtD(d.week.from)}: ${money(d.week.net)} (${d.week.pct}% menos).</small>` : ''}
