@@ -245,7 +245,7 @@ test('descuentos por forma de pago: el día en efectivo y la semana por adelanta
   assert.deepEqual(offers(0), ['dia', 50000, 47500, true]);
 
   assert.throws(() => R.addPayment(db, r.id, { amount: 47500, method: 'transferencia', discount: 'dia' }, 1), /efectivo/);
-  assert.throws(() => R.addPayment(db, r.id, { amount: 47000, method: 'efectivo', discount: 'dia' }, 1), /tiene que pagar 47500/);
+  // Pagar una parte en efectivo también lleva descuento, sobre lo que paga (test/pedidos-cesar.test.js).
   const paid = R.addPayment(db, r.id, { amount: 47500, method: 'efectivo', discount: 'dia' }, 1);
   assert.equal(paid.balance.pending, 8000, 'queda solo la multa');
   assert.equal(paid.charges.find((c) => c.kind === 'descuento').amount, -2500);

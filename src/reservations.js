@@ -814,15 +814,17 @@ function addPayment(db, id, input, userId) {
   if (input.discount) {
     if (kind !== 'pago' || !offer) fail(409, 'Ese descuento no corresponde: el chofer debe días de antes o el alquiler cambió. Recargá la página.');
     if (offer.key === 'dia' && method !== 'efectivo') fail(400, 'El descuento por día es solo pagando en efectivo');
-    if (rent < offer.net - 0.005) fail(400, `Para ese descuento tiene que pagar ${offer.net}`);
+    // En efectivo puede pagar una parte: el descuento es sobre lo que pagó. La semana adelantada se paga entera.
+    if (offer.key !== 'dia' && rent < offer.net - 0.005) fail(400, `Para ese descuento tiene que pagar ${offer.net}`);
   }
+  const discount = offer && offer.key === 'dia' && rent < offer.net - 0.005 ? { ...offer, discount: round2((rent * offer.pct) / 100) } : offer;
   const put = (k, a) =>
     db
       .prepare('INSERT INTO payments (reservation_id, kind, method, amount, reference, created_by, notes, branch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(r.id, k, method, a, input.reference || null, userId || null, [notes, part > 0 ? `Parte de un cobro de ${round2(amount)}` : null].filter(Boolean).join(' · ') || null, branch);
   tx(db, () => {
     const paid = rent > 0 ? put(kind, rent) : null;
-    if (offer && paid) choferes.addDiscount(db, r, offer, Number(paid.lastInsertRowid), userId);
+    if (discount && paid) choferes.addDiscount(db, r, discount, Number(paid.lastInsertRowid), userId);
     if (part > 0) put('garantia', round2(part));
     // Recargo de PayPal: se anota aparte, entra a caja y no descuenta de la deuda.
     const pct = Number(getSettings(db).paypal_surcharge_pct) || 0;

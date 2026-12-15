@@ -129,12 +129,14 @@ const paymentsLocal = (payments) => payments.map((p) => ({ ...p, at: fmtLocal(to
 
 /** Períodos, cargos (multas, km extra) y recargo por atraso de una reserva: los usa getReservation. */
 function rentalExtras(db, r) {
+  if (r.status === 'en_curso') syncPlans(db, r.id);
   const periods = db.prepare('SELECT * FROM rental_periods WHERE reservation_id = ? ORDER BY n').all(r.id);
   const charges = db.prepare('SELECT * FROM rental_charges WHERE reservation_id = ? ORDER BY date, id').all(r.id);
   // Un descuento por forma de pago cubre el alquiler igual que la plata: si no, el que pagó con descuento figuraría atrasado.
   const discounts = charges.filter((c) => c.kind === 'descuento').map((c) => ({ kind: 'pago', amount: -c.amount, created_at: c.created_at }));
   const late = periods.length ? lateFee(periods, paymentsLocal([...r.payments, ...discounts]), getSettings(db)) : { total: 0, days: 0 };
-  return { periods, charges, late_fee: late, shift_km: shiftKm(db, r, periods) };
+  const plans = db.prepare('SELECT id, description, total, installments, start_date, charged, cancelled_at FROM payment_plans WHERE reservation_id = ? ORDER BY id').all(r.id);
+  return { periods, charges, late_fee: late, shift_km: shiftKm(db, r, periods), plans };
 }
 
 /** Al entregar el auto: arma los períodos de la reserva desde la entrega, repartiendo el total entre ellos. */
@@ -425,6 +427,56 @@ function addCharge(db, r, input, userId) {
 }
 
 /**
+ * Plan de pagos: una deuda (un siniestro, por ejemplo) en cuotas iguales por día, desde una fecha.
+ * Cada día se suma sola la cuota que toca, como un cargo 'cuota' que se ve en lo que debe el chofer.
+ */
+function addPlan(db, r, input, userId) {
+  if (r.status !== 'en_curso') fail(409, 'El plan de pagos es para un alquiler en curso');
+  const total = round2(Number(input.total));
+  const n = Number(input.installments);
+  const from = String(input.from || nowLocal()).slice(0, 10);
+  if (!(total > 0)) fail(400, 'Importe inválido');
+  if (!Number.isInteger(n) || n < 1 || n > 365) fail(400, 'La cantidad de cuotas va de 1 a 365');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) fail(400, 'Fecha inválida');
+  const description = String(input.description || '').trim().slice(0, 120) || 'Plan de pagos';
+  const id = Number(db.prepare('INSERT INTO payment_plans (reservation_id, description, total, installments, start_date, created_by) VALUES (?, ?, ?, ?, ?, ?)').run(r.id, description, total, n, from, userId || null).lastInsertRowid);
+  db.prepare("INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, 'plan_de_pagos', ?)").run(r.id, userId || null, JSON.stringify({ plan: id, motivo: description, total, cuotas: n, desde: from }));
+  syncPlans(db, r.id);
+}
+
+const noon = (day) => parseLocal(`${day}T12:00`).getTime();
+
+/** Suma las cuotas que ya tocan (una por día desde el inicio). Lleva la cuenta en el plan: una cuota borrada a mano no vuelve. */
+function syncPlans(db, reservationId, today = nowLocal().slice(0, 10)) {
+  const plans = db.prepare('SELECT * FROM payment_plans WHERE reservation_id = ? AND cancelled_at IS NULL AND charged < installments AND start_date <= ?').all(reservationId, today);
+  for (const p of plans) {
+    const due = Math.min(p.installments, Math.round((noon(today) - noon(p.start_date)) / DAY) + 1);
+    if (due <= p.charged) continue;
+    const each = round2(p.total / p.installments);
+    db.exec('SAVEPOINT cuotas'); // no tx(): al entregar el auto al otro turno esto corre dentro de otra transacción
+    try {
+      for (let k = p.charged + 1; k <= due; k++) {
+        const amount = k === p.installments ? round2(p.total - each * (p.installments - 1)) : each; // la última cuota redondea
+        const date = fmtLocal(new Date(noon(p.start_date) + (k - 1) * DAY)).slice(0, 10);
+        db.prepare("INSERT INTO rental_charges (reservation_id, kind, date, reference, description, amount) VALUES (?, 'cuota', ?, ?, ?, ?)").run(reservationId, date, `Plan #${p.id}`, `${p.description}: cuota ${k} de ${p.installments}`, amount);
+      }
+      db.prepare('UPDATE payment_plans SET charged = ? WHERE id = ?').run(due, p.id);
+      db.exec('RELEASE cuotas');
+    } catch (err) {
+      db.exec('ROLLBACK TO cuotas; RELEASE cuotas');
+      throw err;
+    }
+  }
+}
+
+/** Cortar un plan: dejan de sumarse cuotas; las que ya se sumaron quedan. */
+function cancelPlan(db, r, planId, userId) {
+  const c = db.prepare('UPDATE payment_plans SET cancelled_at = ? WHERE id = ? AND reservation_id = ? AND cancelled_at IS NULL').run(nowLocal(), Number(planId), r.id);
+  if (!c.changes) fail(404, 'Plan inexistente');
+  db.prepare("INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, 'plan_de_pagos_cortado', ?)").run(r.id, userId || null, `#${planId}`);
+}
+
+/**
  * Descontar días (por ejemplo, el auto estuvo en el taller): los períodos que empiezan entre esas fechas pasan a valer 0,
  * como el día libre del chofer. Baja lo que debe y el total del alquiler, sin pasar por la caja ni sumar atraso.
  * shortcut: solo los períodos ya abiertos (hasta hoy); si el auto sigue roto, descontar de nuevo los días siguientes.
@@ -497,4 +549,4 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
   return { owing, license_expired, service_due: serviceDue(db, branch) };
 }
 
-module.exports = { PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, openPeriods, renew, renewDue, restart, kmReading, discountOffers, addDiscount, discountRef, addCharge, freeDays, dashboardChoferes, serviceDue };
+module.exports = { PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, openPeriods, renew, renewDue, restart, kmReading, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, dashboardChoferes, serviceDue };

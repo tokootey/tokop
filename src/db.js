@@ -317,6 +317,20 @@ CREATE TABLE IF NOT EXISTS rental_charges (
 );
 CREATE INDEX IF NOT EXISTS ix_rental_charges ON rental_charges(reservation_id);
 
+-- Plan de pagos (choferes): una deuda en cuotas por día. Cada día se suma sola la cuota que toca, como un cargo 'cuota'.
+CREATE TABLE IF NOT EXISTS payment_plans (
+  id INTEGER PRIMARY KEY,
+  reservation_id INTEGER NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
+  description TEXT NOT NULL,
+  total REAL NOT NULL,
+  installments INTEGER NOT NULL,
+  start_date TEXT NOT NULL,
+  charged INTEGER NOT NULL DEFAULT 0,
+  cancelled_at TEXT,
+  created_by INTEGER,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Turnos: el cuentakilómetros es del auto, así que cada lectura le anota al chofer solo lo que anduvo desde la lectura anterior.
 CREATE TABLE IF NOT EXISTS rental_km (
   id INTEGER PRIMARY KEY,
