@@ -311,7 +311,7 @@ function field(f, value) {
   const req = f.required ? ' required' : '';
   if (f.type === 'html') return f.html;
   if (f.type === 'photos') {
-    return `<label class="full">${esc(f.label)}<input name="${f.name}" type="file" accept="image/*,application/pdf${settingOn('inspection_videos') ? ',video/*' : ''}" multiple/>
+    return `<label class="full">${esc(f.label)}<input name="${f.name}" type="file" accept="image/*,application/pdf${settingOn('inspection_videos') ? ',video/*' : ''}" multiple/><button class="btn small" type="button" data-camera style="margin-top:6px">📷 Sacar foto</button>
       <small class="muted">Desde el celular podés sacar las fotos de a una o elegirlas de la galería: se van sumando. Tocá una miniatura para sacarla.${settingOn('inspection_videos') ? ` También podés sumar videos cortos (hasta ${MAX_VIDEO_MB} MB cada uno, unos 20 segundos).` : ''}</small>
       <div class="thumbs photo-preview" style="margin-top:8px"></div></label>`;
   }
@@ -390,6 +390,24 @@ document.addEventListener('click', (e) => {
   e.preventDefault(); // el botón está dentro del <label>: que no abra el selector de archivos
   const input = b.closest('label').querySelector('input[type=file]');
   setPhotos(input, (pickedFiles.get(input) || []).filter((_, i) => i !== Number(b.dataset.unpick)));
+});
+
+/* Botón "Sacar foto": abre directo la cámara del celular (en la compu, el selector de archivos) y suma la foto al campo de al lado. */
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-camera]');
+  if (!b) return;
+  e.preventDefault(); // está dentro del <label>: que no abra también el selector
+  const target = b.closest('label').querySelector('input[type=file]');
+  const cam = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*' });
+  cam.setAttribute('capture', 'environment');
+  cam.addEventListener('change', () => {
+    if (!cam.files.length) return;
+    if (target.name === 'fotos') return setPhotos(target, [...(pickedFiles.get(target) || []), ...cam.files]);
+    const dt = new DataTransfer();
+    dt.items.add(cam.files[0]);
+    target.files = dt.files;
+  });
+  cam.click();
 });
 
 const formHtml = (fields, values = {}, submit = 'Guardar') =>
@@ -3045,8 +3063,12 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       form.method.closest('label').after(note);
       const show = () => {
         const on = pct > 0 && form.method.value === 'paypal' && form.kind.value === 'pago';
-        note.hidden = !on;
-        note.textContent = on ? `Con PayPal se suma ${pct}%: cobrale ${money(Number(form.amount.value) * (1 + pct / 100))}` : '';
+        // Efectivo, paga una parte del día: el descuento es sobre lo que paga.
+        const o = form.discount && offers.find((x) => x.key === form.discount.value);
+        const paid = Number(form.amount.value);
+        const part = o && o.key === 'dia' && paid > 0 && paid < o.net - 0.005;
+        note.hidden = !(on || part);
+        note.textContent = on ? `Con PayPal se suma ${pct}%: cobrale ${money(Number(form.amount.value) * (1 + pct / 100))}` : part ? `Paga una parte: el ${o.pct}% se descuenta sobre lo que paga (${money(Math.round(paid * o.pct) / 100)} de descuento).` : '';
       };
       form.addEventListener('input', show);
       // Descuento por forma de pago: en efectivo ya viene puesto el del día; al elegir otro, el importe cambia solo.
@@ -3195,6 +3217,32 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           reload();
         },
       ),
+    plan: () => {
+      openModal(
+        'Plan de pagos',
+        `<p class="muted">Una deuda en cuotas iguales por día (por ejemplo, un siniestro). Cada día se le suma sola la cuota a lo que debe el chofer, y en su link ve cuántas van.</p>${formHtml(
+          [
+            { name: 'description', label: 'Motivo (por ejemplo: Siniestro)', required: true, full: true },
+            { name: 'total', label: 'Total a pagar', type: 'number', required: true },
+            { name: 'installments', label: 'Cantidad de cuotas (una por día)', type: 'number', required: true, step: '1' },
+            { name: 'from', label: 'Primera cuota', type: 'date', required: true },
+          ],
+          { from: localISO(new Date()).slice(0, 10) },
+        )}<p class="muted" id="plan-each"></p>`,
+        async (d) => {
+          await POST(`/reservations/${r.id}/plans`, d);
+          toast('Plan de pagos cargado');
+          reload();
+        },
+      );
+      const form = $('#modal-body form');
+      const each = () => {
+        const t = Number(form.total.value);
+        const n = Number(form.installments.value);
+        $('#plan-each').textContent = t > 0 && n >= 1 ? `Cuota de ${money(Math.round((t / n) * 100) / 100)} por día.` : '';
+      };
+      form.addEventListener('input', each);
+    },
     freeDays: () =>
       openModal(
         'Descontar días',
@@ -3390,6 +3438,12 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     b.addEventListener('click', async () => {
       if (!(await confirmModal({ title: 'Borrar cargo', text: 'Se saca de lo que debe el chofer.', ok: 'Borrar', danger: true }))) return;
       run(() => DEL(`/reservations/${r.id}/charges/${b.dataset.delCharge}`), 'Cargo borrado').then(reload);
+    }),
+  );
+  $$('[data-cancel-plan]', view).forEach((b) =>
+    b.addEventListener('click', async () => {
+      if (!(await confirmModal({ title: 'Cortar el plan de pagos', text: 'No se suman más cuotas. Las que ya se sumaron quedan en lo que debe.', ok: 'Cortar', danger: true }))) return;
+      run(() => DEL(`/reservations/${r.id}/plans/${b.dataset.cancelPlan}`), 'Plan cortado').then(reload);
     }),
   );
   $('[data-hotel-copy]', view)?.addEventListener('click', () =>
@@ -4082,7 +4136,8 @@ const PAYMENT_KINDS = { pago: 'Pago', devolucion: 'Devolución de dinero', garan
 function rentalCardHtml(r) {
   const open = r.status === 'en_curso';
   if (!r.periods.length && !r.charges.length && !(choferesMode() && open)) return '';
-  const kindLabel = { multa: 'Multa', otro: 'Cargo', km: '', descuento: 'Descuento' };
+  const kindLabel = { multa: 'Multa', otro: 'Cargo', km: '', descuento: 'Descuento', cuota: '' };
+  const plans = (r.plans || []).filter((p) => !p.cancelled_at && p.charged < p.installments);
   const km = r.shift_km;
   return `<div class="card"><h2>Alquiler por ${periodWord(1)}</h2>
     ${termsText(r) ? `<p><b>${esc(termsText(r))}</b></p>` : ''}
@@ -4096,6 +4151,16 @@ function rentalCardHtml(r) {
     }
     ${r.late_fee.total ? `<p><b class="error">Recargo por atraso en el pago: ${plural(r.late_fee.days, 'día', 'días')} · ${money(r.late_fee.total)}</b></p>` : ''}
     ${km ? `<p>Km de esta semana: <b>${num(km.week)}${km.included ? ` de ${num(km.included)}` : ''}</b>${km.included && km.week > km.included ? ' <span class="badge">se pasó</span>' : ''}</p>` : ''}
+    ${
+      plans.length
+        ? `<h3 style="margin-top:12px">Planes de pago</h3>${plans
+            .map(
+              (p) =>
+                `<p>${esc(p.description)}: ${money(p.total)} en ${p.installments} cuotas de ${money(p.total / p.installments)} por día, desde el ${fmtD(p.start_date)} · <b>van ${p.charged} de ${p.installments}</b>${isAdmin() ? ` <button class="btn small danger no-print" type="button" data-cancel-plan="${p.id}">Cortar</button>` : ''}</p>`,
+            )
+            .join('')}`
+        : ''
+    }
     <h3 style="margin-top:12px">Multas, cargos y descuentos</h3>
     ${
       r.charges.length
@@ -4110,6 +4175,7 @@ function rentalCardHtml(r) {
     }
     <div class="actions no-print" style="margin-top:12px">
       <button class="btn small" type="button" data-act="fine">Cargar multa</button>
+      ${open ? '<button class="btn small" type="button" data-act="plan">Plan de pagos</button>' : ''}
       ${isAdmin() && r.periods.length && !(r.contract && r.contract.closed_at) ? '<button class="btn small" type="button" data-act="freeDays">Descontar días</button>' : ''}
       ${open ? '<button class="btn small" type="button" data-act="km">Registrar km</button>' : ''}
       ${open ? '<button class="btn small" type="button" data-act="payProofs">Link de pagos del chofer</button>' : ''}
@@ -8165,6 +8231,8 @@ async function payProofsPage() {
         : `<p class="pub-big ok">${d.paid_until ? `Tenés pagado hasta el ${fmtDT(d.paid_until)}` : 'Estás al día'}</p>${d.pending < -0.005 ? `<small class="muted">Saldo a favor: ${money(-d.pending)}</small>` : ''}`;
     return `<div class="pub-head"><h1>Hola ${esc(d.first_name)}</h1><p>${esc(d.company)} · ${esc(d.plate || d.code)}</p></div>
       <div class="card stack">${balance}
+        ${(d.breakdown || []).some((g) => g.key !== 'alquiler') ? `<div class="breakdown-lines">${d.breakdown.map((g) => `<small>• ${esc(g.label)}${g.km ? ` (${num(g.km)} km)` : ''}: <b>${money(g.amount)}</b></small>`).join('<br>')}</div>` : ''}
+        ${(d.plans || []).map((p) => `<small>Plan de pagos (${esc(p.description)}): vas <b>${p.charged} de ${p.installments}</b> cuotas de ${money(p.each)}.</small>`).join('')}
         ${d.rate ? `<small class="muted">Tu alquiler: ${money(d.rate)} ${word}.</small>` : ''}
         ${d.week ? `<small>Pagando la semana adelantada desde el ${fmtD(d.week.from)}: ${money(d.week.net)} (${d.week.pct}% menos).</small>` : ''}
         ${waiting ? `<small class="muted">Tenés ${money(waiting)} en revisión: cuando la agencia lo confirme, se descuenta de lo que debés.</small>` : ''}
@@ -8173,7 +8241,7 @@ async function payProofsPage() {
         <h2>Subir comprobante</h2>
         <label>Importe que transferiste<input name="amount" type="number" min="1" step="0.01" required inputmode="decimal"/></label>
         <label>¿A qué cuenta?<select name="method" required>${d.methods.length > 1 ? '<option value=""></option>' : ''}${d.methods.map((m) => `<option>${esc(m)}</option>`).join('')}</select></label>
-        <label>Foto o PDF del comprobante<input name="file" type="file" accept="image/*,application/pdf" required/></label>
+        <label>Foto o PDF del comprobante<input name="file" type="file" accept="image/*,application/pdf" required/><button class="btn" type="button" data-camera style="margin-top:6px">📷 Sacar foto</button></label>
         <button class="btn primary big" type="submit">Enviar</button>
         <p class="error" id="pp-err" role="status"></p>
       </form>

@@ -48,6 +48,36 @@ function reservationOf(db, token) {
 const dueToday = (r, now = nowLocal()) =>
   Math.max(0, Math.min(r.balance.pending, round2(r.balance.pending - r.periods.filter((p) => p.start_at > now).reduce((a, p) => a + p.amount, 0))));
 
+/**
+ * De qué se compone lo que debe hasta hoy: lo pagado (y los descuentos) cubre primero lo más viejo,
+ * así que lo que queda son los días y cargos más nuevos. Agrupado: alquiler, km de más, multas, cuotas…
+ */
+const LABELS = { alquiler: 'Alquiler', km: 'Km de más', multa: 'Multas', otro: 'Otros cargos', cuota: 'Cuota del plan de pagos', atraso: 'Recargo por atraso' };
+function breakdown(r, now = nowLocal()) {
+  const items = [
+    ...r.periods.filter((p) => p.start_at <= now && p.amount > 0).map((p) => ({ at: p.start_at, key: 'alquiler', amount: p.amount })),
+    ...r.charges.filter((c) => c.kind !== 'descuento').map((c) => ({ at: c.date || '', key: LABELS[c.kind] ? c.kind : 'otro', amount: c.amount, km: c.km || 0 })),
+    ...(r.late_fee.total ? [{ at: now, key: 'atraso', amount: r.late_fee.total }] : []),
+  ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  let credit = r.balance.paid - r.charges.filter((c) => c.kind === 'descuento').reduce((a, c) => a + c.amount, 0);
+  const groups = {};
+  for (const it of items) {
+    const used = Math.min(Math.max(credit, 0), it.amount);
+    credit -= used;
+    const left = round2(it.amount - used);
+    if (left <= 0.005) continue;
+    const g = (groups[it.key] ||= { key: it.key, label: LABELS[it.key], amount: 0, km: 0 });
+    g.amount = round2(g.amount + left);
+    g.km += it.km && left === it.amount ? it.km : 0; // km de un cargo pagado en parte: no se puede decir cuántos quedan
+  }
+  const order = Object.keys(LABELS);
+  return Object.values(groups).sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+}
+
+/** Planes de pagos vigentes: cuántas cuotas van y cuántas faltan. */
+const plansOf = (r) =>
+  (r.plans || []).filter((p) => !p.cancelled_at && p.charged < p.installments).map((p) => ({ description: p.description, each: round2(p.total / p.installments), charged: p.charged, installments: p.installments }));
+
 const proofsOf = (db, id) =>
   db.prepare('SELECT id, amount, method, status, reason, created_at, decided_at FROM pay_proofs WHERE reservation_id = ? ORDER BY id DESC LIMIT 10').all(id);
 
@@ -73,6 +103,8 @@ function view(db, token) {
     rate: last ? last.amount : 0,
     pending: r.balance.pending,
     due_today: dueToday(r),
+    breakdown: breakdown(r),
+    plans: plansOf(r),
     paid_until: paidUntil,
     week: week ? { pct: week.pct, net: week.net, from: week.from } : null,
     methods: methodsOf(s),
@@ -143,4 +175,4 @@ function reject(db, id, input, userId) {
   return { ok: true };
 }
 
-module.exports = { MAX_PENDING, dueToday, link, view, uploadTarget, addProof, pending, confirm, reject };
+module.exports = { MAX_PENDING, dueToday, breakdown, plansOf, link, view, uploadTarget, addProof, pending, confirm, reject };

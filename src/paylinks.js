@@ -35,10 +35,16 @@ const { dueToday } = P;
 /** Las líneas de saldo de los dos mensajes. */
 function balanceLines(r, s, now) {
   const today = dueToday(r, now);
+  if (r.balance.pending < -0.005) return [`Estás al día y tenés saldo a favor: ${money(s, -r.balance.pending)}.`];
   if (r.balance.pending <= 0.005) return ['Estás al día. ¡Gracias!'];
+  // Con km de más, multas o cuotas, el detalle de lo que debe; si es solo alquiler, no hace falta.
+  const parts = today > 0.005 ? P.breakdown(r, now) : [];
+  const detail = parts.length > 1 || parts.some((g) => g.key !== 'alquiler') ? parts.map((g) => `• ${g.label}${g.km ? ` (${g.km} km)` : ''}: ${money(s, g.amount)}`) : [];
   return [
     today > 0.005 ? `Debés hasta hoy: ${money(s, today)}.` : 'Hasta hoy estás al día.',
+    ...detail,
     r.balance.pending > today + 0.005 ? `Con lo que falta de la semana: ${money(s, r.balance.pending)}.` : null,
+    ...P.plansOf(r).map((p) => `Plan de pagos (${p.description}): vas ${p.charged} de ${p.installments} cuotas de ${money(s, p.each)}.`),
   ].filter(Boolean);
 }
 

@@ -299,6 +299,15 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     R.log(db, r.id, req.user.id, 'cargo_editado', `#${req.params.charge}: ${amount}`);
     res.json(R.getReservation(db, r.id));
   });
+  // Plan de pagos: una deuda en cuotas por día. Cortarlo, como borrar un cargo, solo administradores.
+  router.post('/reservations/:id/plans', (req, res) => {
+    choferes.addPlan(db, rentalOf(req.params.id), req.body || {}, req.user.id);
+    res.json(R.getReservation(db, req.params.id));
+  });
+  router.delete('/reservations/:id/plans/:plan', requireAdmin, (req, res) => {
+    choferes.cancelPlan(db, rentalOf(req.params.id), req.params.plan, req.user.id);
+    res.json(R.getReservation(db, req.params.id));
+  });
   // Descontar días (el auto estuvo roto): baja lo que debe el chofer sin registrar un cobro. Como borrar una multa, solo administradores.
   router.post('/reservations/:id/free-days', requireAdmin, (req, res) => {
     choferes.freeDays(db, rentalOf(req.params.id), req.body || {}, req.user.id);
