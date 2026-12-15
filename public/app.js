@@ -1349,6 +1349,48 @@ function buildCashPdf(c, branchName) {
   doc.setFontSize(8).setTextColor(120).text(`Emitido el ${new Date().toLocaleString(locale())} por ${state.user.name}.`, M, 290);
   return { doc, filename: `caja-${c.date}.pdf` };
 }
+/** Resumen para el chofer (A4): lo que pagó y lo que debe hasta hoy. `d` es lo mismo que ve en su link de pagos. */
+function buildStatementPdf(r, d) {
+  const { jsPDF } = window.jspdf;
+  const doc = localizePdf(new jsPDF({ unit: 'mm', format: 'a4' }));
+  const table = (opts) => (typeof window.autoTable === 'function' ? window.autoTable(doc, localizeTable(opts)) : doc.autoTable(localizeTable(opts)));
+  const M = 15;
+  const bold = (content) => ({ content, styles: { fontStyle: 'bold' } });
+  const base = {
+    theme: 'grid',
+    margin: { left: M, right: M },
+    styles: { fontSize: 9, cellPadding: 1.5, lineColor: [200, 200, 200], lineWidth: 0.2, textColor: [17, 17, 17] },
+    headStyles: { fillColor: [31, 41, 55], textColor: 255 },
+  };
+  doc.setFont('helvetica', 'bold').setFontSize(16).text(state.settings.company_name || '', M, 20);
+  doc.setFontSize(12).text('RESUMEN DE PAGOS', 210 - M, 19, { align: 'right' });
+  doc.setFont('helvetica', 'normal').setFontSize(10).text(fmtD(ymd(new Date())), 210 - M, 25, { align: 'right' });
+  doc.text([r.customer_name, r.vehicle_plate, r.code].filter(Boolean).join(' · '), M, 28);
+  table({
+    ...base,
+    startY: 34,
+    columnStyles: { 1: { halign: 'right', cellWidth: 45 } },
+    head: [['Lo que debe hasta hoy', '']],
+    body: [
+      ...(d.due_today > 0.005 ? d.breakdown.map((g) => [`${g.label}${g.km ? ` (${num(g.km)} km)` : ''}`, money(g.amount)]) : []),
+      d.pending < -0.005 ? [bold('Saldo a favor'), bold(money(-d.pending))] : [bold('Total hasta hoy'), bold(money(d.due_today))],
+      ...(d.pending > d.due_today + 0.005 ? [['Con lo que falta de la semana', money(d.pending)]] : []),
+      ...d.plans.map((p) => [`Plan de pagos (${p.description}): van ${p.charged} de ${p.installments} cuotas`, `${money(p.each)} por día`]),
+    ],
+  });
+  // Las garantías no son pagos del alquiler: no van.
+  const rows = r.payments.filter((p) => p.kind === 'pago' || p.kind === 'devolucion').map((p) => ({ at: stampLocal(p.created_at), what: `${PAYMENT_KINDS[p.kind]} · ${p.method}`, amount: p.kind === 'pago' ? p.amount : -p.amount }));
+  const discounts = r.charges.filter((c) => c.kind === 'descuento').map((c) => ({ at: c.date, what: `Descuento · ${c.description}`, amount: -c.amount }));
+  const paid = [...rows, ...discounts].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  table({
+    ...base,
+    startY: doc.lastAutoTable.finalY + 8,
+    columnStyles: { 0: { cellWidth: 30 }, 2: { halign: 'right', cellWidth: 45 } },
+    head: [['Fecha', 'Pagos y descuentos', 'Importe']],
+    body: paid.length ? [...paid.map((p) => [fmtD(p.at), p.what, money(p.amount)]), ['', bold('Total'), bold(money(paid.reduce((a, p) => a + p.amount, 0)))]] : [[{ content: 'Todavía no hay pagos registrados', colSpan: 3 }]],
+  });
+  return { doc, filename: `resumen-${r.code}-${ymd(new Date())}.pdf` };
+}
 /** Cuentas por cobrar (ajuste receivables): contratos con el auto devuelto y saldo sin cobrar. El pago parcial se carga en la reserva. */
 function buildReceivablesPdf(f, branchName) {
   const { jsPDF } = window.jspdf;
@@ -3334,6 +3376,54 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       const text = `Hola ${String(r.customer_name || '').split(' ')[0]}! En este link ves lo que te toca pagar y subís el comprobante de cada transferencia. Guardalo, es siempre el mismo: ${link}`;
       openModal(`Link de pagos · ${r.code}`, sendStep('Link de pagos del chofer', 'Es siempre el mismo link. Los comprobantes que suba aparecen en Hoy para que los confirmes; recién ahí cuenta el pago.', r, text, link));
     },
+    uploadProof: async () => {
+      const d = await run(() => GET(`/reservations/${r.id}/pay-status`));
+      if (!d) return;
+      openModal(
+        'Subir comprobante',
+        `<p class="muted">Para el chofer que no usa el link. Queda en Hoy para confirmar; recién ahí cuenta el pago.</p>${formHtml(
+          [
+            { name: 'amount', label: 'Importe que transfirió', type: 'number', required: true },
+            { name: 'method', label: '¿A qué cuenta?', type: 'select', required: true, options: [...(d.methods.length > 1 ? [['', '']] : []), ...d.methods.map((m) => [m, m])] },
+            { type: 'html', html: '<label class="full">Foto o PDF del comprobante<input name="file" type="file" accept="image/*,application/pdf" required/><button class="btn small" type="button" data-camera style="margin-top:6px">📷 Sacar foto</button></label>' },
+          ],
+          {},
+          'Subir',
+        )}`,
+        async (v) => {
+          const f = $('#modal-body form').file.files[0];
+          const blob = f.type === 'application/pdf' ? f : await shrinkImage(f);
+          const res = await fetch(`/api/reservations/${r.id}/pay-proofs?amount=${encodeURIComponent(v.amount)}&method=${encodeURIComponent(v.method)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': blob.type || f.type || 'application/octet-stream' },
+            credentials: 'same-origin',
+            body: blob,
+          });
+          if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'No se pudo subir. Probá de nuevo.');
+          toast('Comprobante subido: confirmalo en Hoy');
+          reload();
+        },
+      );
+    },
+    statement: async () => {
+      if (!window.jspdf) return toast('No se pudo cargar el generador de PDF. Recargá la página e intentá de nuevo.', true);
+      const d = await run(() => GET(`/reservations/${r.id}/pay-status`));
+      if (!d) return;
+      const { doc, filename } = buildStatementPdf(r, d);
+      const file = new File([doc.output('blob')], filename, { type: 'application/pdf' });
+      const canShare = navigator.canShare && navigator.canShare({ files: [file] });
+      openModal(
+        `Resumen de pagos · ${r.code}`,
+        `<p class="muted">Lo que pagó y lo que debe <b>${esc(r.customer_name)}</b> hasta hoy.</p>
+         <div class="stack" style="gap:10px">
+           ${canShare ? '<button class="btn primary" type="button" id="st-share">Compartir el PDF (WhatsApp, email…)</button>' : ''}
+           <button class="btn ${canShare ? '' : 'primary'}" type="button" id="st-pdf">Descargar el PDF</button>
+         </div>
+         <p class="muted" style="margin-top:8px">Desde la computadora, descargalo y adjuntalo en el chat del chofer.</p>`,
+      );
+      $('#st-pdf').addEventListener('click', () => downloadBlob(file, filename));
+      $('#st-share')?.addEventListener('click', () => navigator.share({ files: [file], title: `Resumen de pagos ${r.code}` }).catch(() => {}));
+    },
     docsLink: async () => {
       const c = await run(() => POST(`/reservations/${r.id}/docs-link`));
       if (!c) return;
@@ -3721,6 +3811,7 @@ const LOG_LABEL = {
   pago_anulado: 'Movimiento anulado',
   lectura_km: 'Lectura de km',
   dias_descontados: 'Días descontados',
+  comprobante_subido: 'Comprobante de pago subido',
 };
 const DETAIL_KEY = { porcentaje: 'porcentaje', devolver: 'a devolver', pagado: 'pagado', regla: 'cancelación', factura: 'factura', modo: 'modo', status: 'estado', source: 'origen', contrato: 'contrato', km: 'km', combustible: 'combustible', cargos: 'cargos' };
 
@@ -4179,6 +4270,7 @@ function rentalCardHtml(r) {
       ${isAdmin() && r.periods.length && !(r.contract && r.contract.closed_at) ? '<button class="btn small" type="button" data-act="freeDays">Descontar días</button>' : ''}
       ${open ? '<button class="btn small" type="button" data-act="km">Registrar km</button>' : ''}
       ${open ? '<button class="btn small" type="button" data-act="payProofs">Link de pagos del chofer</button>' : ''}
+      ${open && choferesMode() ? '<button class="btn small" type="button" data-act="uploadProof">Subir comprobante</button><button class="btn small" type="button" data-act="statement">Resumen en PDF</button>' : ''}
       ${open && isAdmin() && r.periods.length ? '<button class="btn small" type="button" data-act="start">Corregir inicio</button>' : ''}
     </div></div>`;
 }

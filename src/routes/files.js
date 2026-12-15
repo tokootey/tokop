@@ -7,6 +7,7 @@ const express = require('express');
 const { fail, nowLocal } = require('../util');
 const { zoned, getSettings } = require('../db');
 const { audit, requireAdmin } = require('../auth');
+const payproofs = require('../payproofs');
 
 /** Tipos aceptados: fotos de celular (incluidas las HEIC de iPhone) y PDF. */
 const TYPES = {
@@ -175,6 +176,15 @@ function fileRoutes(db, uploadsDir) {
     const stage = STAGES.includes(req.query.stage) ? req.query.stage : 'otro';
     const name = String(req.query.name || `foto.${TYPES[mime]}`).replace(/[\\/\r\n]/g, '_').slice(0, 120);
     res.status(201).json(saveReservationFile(db, uploadsDir, r.id, { stage, name, mime, body: req.body, userId: req.user.id }));
+  });
+
+  // Comprobante que sube la agencia por el chofer (gente que no usa el link): queda en Hoy para confirmar, igual que los del link.
+  router.post('/reservations/:id/pay-proofs', express.raw({ type: () => true, limit: MAX_PDF }), zoned(db), (req, res) => {
+    const { r, amount, method } = payproofs.uploadTarget(db, payproofs.link(db, req.params.id).pay_token, req.query);
+    const mime = uploadedType(req);
+    const file = saveReservationFile(db, uploadsDir, r.id, { stage: 'comprobante', name: `Comprobante ${method} ${amount}`, mime, body: req.body, userId: req.user.id });
+    payproofs.addProof(db, r, { amount, method, fileId: file.id, userId: req.user.id });
+    res.status(201).json({ ok: true });
   });
 
   router.get('/reservations/:id/files', (req, res) => {
