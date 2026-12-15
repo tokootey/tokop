@@ -194,9 +194,9 @@ function withYoungInsurance(db, data) {
  * Crea una reserva. Si `price_override` viene definido (por ejemplo, el total que ya cotizó
  * el cotizador externo) se respeta ese total en lugar del calculado.
  */
-/** Choferes: turno, precio por día, precio de viernes a domingo y día libre del alquiler (ya pasados por choferes.normTerms). */
+/** Choferes: turno, precio por día, precio de fin de semana y día libre del alquiler (ya pasados por choferes.normTerms). */
 function saveTerms(db, id, t) {
-  db.prepare('UPDATE reservations SET shift = ?, day_rate = ?, weekend_rate = ?, rest_weekday = ? WHERE id = ?').run(t.shift, t.day_rate, t.weekend_rate, t.rest_weekday, id);
+  db.prepare('UPDATE reservations SET shift = ?, day_rate = ?, weekend_rate = ?, weekend_from = ?, rest_weekday = ? WHERE id = ?').run(t.shift, t.day_rate, t.weekend_rate, t.weekend_from, t.rest_weekday, id);
 }
 
 function createReservation(db, input, userId) {
@@ -291,6 +291,7 @@ function updateReservation(db, id, input, userId) {
     shift: current.shift,
     day_rate: current.day_rate,
     weekend_rate: current.weekend_rate,
+    weekend_from: current.weekend_from,
     rest_weekday: current.rest_weekday,
     ...input,
   };

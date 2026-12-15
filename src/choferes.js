@@ -38,6 +38,7 @@ function normTerms(input, settings) {
     shift,
     day_rate: Number(input.day_rate) > 0 ? round2(Number(input.day_rate)) : 0,
     weekend_rate: Number(input.weekend_rate) > 0 ? round2(Number(input.weekend_rate)) : 0,
+    weekend_from: Number(input.weekend_from) === 6 ? 6 : 5,
     rest_weekday: Number.isInteger(rest) && rest >= 0 && rest <= 6 ? rest : null,
   };
   if (hasTerms(terms) && !(isChoferes(settings) && periodOf(settings) === 'dia' && String(settings.pay_modes) === '1')) {
@@ -46,23 +47,28 @@ function normTerms(input, settings) {
   return terms;
 }
 
+const isWeekend = (day, from) => day === 0 || day >= (Number(from) === 6 ? 6 : 5);
+
 /** Período de un alquiler: con turno se paga por día (el turno de 12 h de cada día); si no, el del auto. */
 const rentalPeriod = (db, r, settings) => (r && r.shift ? 'dia' : carPeriod(db, r && r.vehicle_id, settings));
 
 /**
- * Precio de cada período de un alquiler: el del chofer si lo tiene (su día libre vale 0, viernes a domingo su precio de fin de semana)
- * y, si no, el del auto. Cuenta el día en que empieza el período: el turno noche del viernes es del viernes.
+ * Precio de cada período de un alquiler: el del chofer si lo tiene (su día libre vale 0, el fin de semana su precio de fin de semana),
+ * si no, el del auto y, si tampoco, el de la categoría, que con modalidad de pago también puede tener precio de fin de semana. Cuenta el día en que empieza el período: el turno noche del viernes es del viernes.
  */
-function rentalRate(db, r, period, holidays) {
-  const car = carRate(db, r.vehicle_id, period, holidays);
-  if (!hasTerms(r)) return car;
-  const cat = db.prepare('SELECT daily_rate, weekly_rate, monthly_rate FROM categories WHERE id = ?').get(r.category_id);
+function rentalRate(db, r, period, settings) {
+  const car = carRate(db, r.vehicle_id, period, settings.holidays);
+  const cat = db.prepare('SELECT daily_rate, weekly_rate, monthly_rate, rest_day_rate, weekend_rate, weekend_from FROM categories WHERE id = ?').get(r.category_id);
+  const catWeekend = !car && period === 'dia' && String(settings.pay_modes) === '1' && !!cat && cat.weekend_rate > 0;
+  if (!hasTerms(r) && !catWeekend) return car;
   const rest = restDayOf(r);
   return (start) => {
     const day = parseLocal(start).getDay();
     if (day === rest) return 0;
-    if (r.weekend_rate > 0 && [5, 6, 0].includes(day)) return r.weekend_rate;
+    if (r.weekend_rate > 0 && isWeekend(day, r.weekend_from)) return r.weekend_rate;
     if (r.day_rate > 0) return r.day_rate;
+    if (catWeekend && cat.rest_day_rate > 0 && isRestDay(start, settings.holidays)) return cat.rest_day_rate;
+    if (catWeekend && isWeekend(day, cat.weekend_from)) return cat.weekend_rate;
     return car ? car(start) : periodRate(cat, period);
   };
 }
@@ -166,7 +172,7 @@ function openPeriods(db, r, outAt) {
   const settings = getSettings(db);
   const period = rentalPeriod(db, r, settings);
   const n = periodsBetween(r.pickup_at, r.return_at, period);
-  const car = rentalRate(db, r, period, settings.holidays);
+  const car = rentalRate(db, r, period, settings);
   const amount = round2(r.total / n);
   const ins = db.prepare('INSERT INTO rental_periods (reservation_id, n, start_at, end_at, amount) VALUES (?, ?, ?, ?, ?)');
   let start = outAt;
@@ -199,11 +205,11 @@ function isRestDay(start, holidays, period = 'dia') {
 
 /** Importe del período que sigue a otro: lo usan la renovación y el descuento por semana adelantada. */
 function nextAmount(db, reservationId, settings) {
-  const cat = db.prepare('SELECT c.daily_rate, c.rest_day_rate, r.vehicle_id, r.category_id, r.shift, r.day_rate, r.weekend_rate, r.rest_weekday FROM reservations r JOIN categories c ON c.id = r.category_id WHERE r.id = ?').get(reservationId);
+  const cat = db.prepare('SELECT c.daily_rate, c.rest_day_rate, r.vehicle_id, r.category_id, r.shift, r.day_rate, r.weekend_rate, r.weekend_from, r.rest_weekday FROM reservations r JOIN categories c ON c.id = r.category_id WHERE r.id = ?').get(reservationId);
   const period = rentalPeriod(db, cat, settings);
   const rest = period === 'dia' && cat && cat.rest_day_rate > 0;
   // Con precio propio del auto, cada renovación va a ese precio (si la agencia lo cambia, el período siguiente ya sale con el nuevo).
-  const car = cat && rentalRate(db, cat, period, settings.holidays);
+  const car = cat && rentalRate(db, cat, period, settings);
   // Un día descontado (freeDays) vale 0: el siguiente vuelve al último precio cobrado.
   const paidLast = db.prepare('SELECT amount FROM rental_periods WHERE reservation_id = ? AND amount > 0 ORDER BY n DESC LIMIT 1').get(reservationId);
   const base = (prev) => prev.amount || (paidLast ? paidLast.amount : 0);
@@ -257,7 +263,7 @@ function restart(db, id, at, userId = null) {
   if (start > now) fail(400, 'El inicio no puede ser una fecha que todavía no llegó');
   const settings = getSettings(db);
   const period = rentalPeriod(db, r, settings);
-  const car = rentalRate(db, r, period, settings.holidays);
+  const car = rentalRate(db, r, period, settings);
   const rest = period === 'dia' && r.rest_day_rate > 0 && isRestDay(start, settings.holidays);
   const amount = car ? car(start) : rest ? r.rest_day_rate : periodRate(r, period);
   tx(db, () => {
