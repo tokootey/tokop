@@ -124,11 +124,12 @@ function uploadTarget(db, token, query) {
   return { r, amount, method };
 }
 
-function addProof(db, r, { amount, method, fileId }) {
+/** userId vacío: lo subió el chofer con su link. */
+function addProof(db, r, { amount, method, fileId, userId }) {
   const id = Number(
     db.prepare("INSERT INTO pay_proofs (reservation_id, amount, method, file_id, status, created_at) VALUES (?, ?, ?, ?, 'pendiente', ?)").run(r.id, amount, method, fileId, nowLocal()).lastInsertRowid,
   );
-  db.prepare("INSERT INTO reservation_log (reservation_id, action, detail) VALUES (?, 'comprobante_subido', ?)").run(r.id, `${method} ${amount}`);
+  db.prepare("INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, 'comprobante_subido', ?)").run(r.id, userId || null, `${method} ${amount}`);
   return id;
 }
 

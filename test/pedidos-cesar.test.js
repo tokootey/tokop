@@ -132,3 +132,36 @@ test('plan de pagos: entregarle el auto al otro turno no falla si al primero le 
   assert.equal(R.getReservation(db, r.id).status, 'en_curso');
   assert.equal(R.getReservation(db, id).charges.filter((c) => c.kind === 'cuota').length, 1);
 });
+
+test('la agencia sube el comprobante por el chofer: queda en Hoy para confirmar y en el historial con quién lo subió', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const express = require('express');
+  const { fileRoutes } = require('../src/routes/files');
+  const { db, id } = setup();
+  const userId = Number(db.prepare("INSERT INTO users (name, email, password_hash, role) VALUES ('Nahuel', 'n@ejemplo.com', 'x', 'operador')").run().lastInsertRowid);
+  const uploads = fs.mkdtempSync(path.join(os.tmpdir(), 'floty-'));
+  const app = express();
+  app.use((req, _res, next) => ((req.user = { id: userId, role: 'operador' }), next()));
+  app.use(fileRoutes(db, uploads));
+  app.use((err, _req, res, _next) => res.status(err.status || 500).json({ error: err.message }));
+  const server = app.listen(0);
+  await new Promise((ok) => server.once('listening', ok));
+  const send = (q, type, body) => fetch(`http://127.0.0.1:${server.address().port}/reservations/${id}/pay-proofs?${q}`, { method: 'POST', headers: { 'Content-Type': type }, body });
+  try {
+    const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert.equal((await send('amount=20000&method=transferencia', 'image/jpeg', jpg)).status, 201);
+    assert.equal((await send('amount=0&method=transferencia', 'image/jpeg', jpg)).status, 400);
+    assert.equal((await send('amount=20000&method=transferencia', 'text/plain', 'hola')).status, 415);
+  } finally {
+    server.close();
+    fs.rmSync(uploads, { recursive: true, force: true });
+  }
+  const [p, ...rest] = P.pending(db);
+  assert.deepEqual([p.amount, p.method, rest.length], [20000, 'transferencia', 0]);
+  assert.ok(p.file_id);
+  assert.equal(R.getReservation(db, id).balance.pending, 50000, 'no cuenta hasta que se confirma');
+  assert.equal(db.prepare("SELECT user_id FROM reservation_log WHERE action = 'comprobante_subido'").get().user_id, userId);
+  assert.equal(P.confirm(db, p.id, {}, userId).balance.pending, 30000);
+});
