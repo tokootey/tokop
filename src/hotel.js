@@ -8,7 +8,7 @@ const { fail } = require('./util');
 /**
  * Entrega y devolución en un hotel: el auto se lleva al hotel del cliente.
  * Los datos los carga la agencia, o el cliente con un link propio de la reserva (/hotel/<código>).
- * Se guardan como JSON en reservations.hotel; el lugar se muestra como "Hotel: <nombre>" en todas las pantallas.
+ * Se guardan como JSON en reservations.hotel; el lugar se muestra como "Hotel: <nombre>" en todas las pantallas ("Domicilio: <nombre>" con el ajuste chat_home).
  */
 const TEXT_MAX = { name: 120, address: 200, room: 30, contact: 80, notes: 500 };
 
@@ -39,7 +39,7 @@ function withHotelExtra(db, extras, hotel) {
 const hotelMissing = (h) => Boolean(h && (!h.name || !h.address));
 
 /** SQL del lugar de retiro o devolución: el hotel si corresponde, si no la sucursal. */
-const placeSql = (flag, branch) => `CASE WHEN json_extract(r.hotel, '$.${flag}') = 1 THEN 'Hotel: ' || json_extract(r.hotel, '$.label') ELSE ${branch}.name END`;
+const placeSql = (flag, branch) => `CASE WHEN json_extract(r.hotel, '$.${flag}') = 1 THEN CASE WHEN EXISTS (SELECT 1 FROM settings WHERE key = 'chat_home' AND value = '1') THEN 'Domicilio: ' ELSE 'Hotel: ' END || json_extract(r.hotel, '$.label') ELSE ${branch}.name END`;
 
 /** Guarda los datos del hotel; la primera vez crea el código del link para el cliente. */
 function saveHotel(db, id, input, userId, log) {

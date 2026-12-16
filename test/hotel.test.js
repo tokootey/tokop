@@ -6,7 +6,7 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { openDb } = require('../src/db');
+const { openDb, setSetting } = require('../src/db');
 const { createApp, ensureAdmin } = require('../src/app');
 const { seed } = require('../src/seed');
 const { normalizeHotel } = require('../src/hotel');
@@ -119,4 +119,28 @@ test('la sucursal de ejemplo "Entrega en hotel" se apaga una sola vez (la opció
   d = openDb(file);
   assert.equal(d.prepare("SELECT active FROM branches WHERE code = 'HTL'").get().active, 1);
   d.close();
+});
+
+test('link de reservas: orden de lugares, oficina de salida y devolución a domicilio', async () => {
+  db.prepare("INSERT INTO branches (code, name, active, fee) VALUES ('AAA', 'AAA Aeropuerto', 1, 5000), ('ZZZ', 'Zeta Oficina', 1, 0)").run();
+  for (const [k, v] of [['chat_enabled', '1'], ['chat_hotel', '1']]) setSetting(db, k, v);
+  const codes = async () => (await call('GET', '/api/public/chat/config', undefined, false)).data.branches.map((b) => b.code);
+  const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+  const range = { pickup_at: `${day(40)}T10:00`, return_at: `${day(41)}T10:00` };
+  const quote = async (body) => (await call('POST', '/api/public/chat/quote', { ...range, ...body }, false)).data.options[0];
+  assert.equal((await codes())[0], 'AAA', 'sin el ajuste sigue por nombre');
+  assert.equal((await quote({ hotel: true })).branch_fee, 5000);
+
+  setSetting(db, 'chat_places_first', ' zzz, NOEXISTE');
+  setSetting(db, 'chat_home', '1');
+  assert.deepEqual((await codes()).slice(0, 2), ['ZZZ', 'AAA']);
+  assert.equal((await quote({ hotel: { deliver: true } })).branch_fee, 0, 'a domicilio sale de la oficina: no paga el recargo del aeropuerto');
+  const car = await quote({ pickup_branch: 'AAA', hotel: { deliver: false } });
+  assert.equal(car.branch_fee, 5000, 'retira en el aeropuerto: su recargo sigue');
+
+  const booked = await call('POST', '/api/public/chat/book', { ...range, category: car.code, name: 'Rita Domicilio', phone: '+50761234567', pickup_branch: 'AAA', hotel: { name: 'Casa', address: 'Calle 50', deliver: false, return: true } }, false);
+  assert.equal(booked.status, 201);
+  const { id } = db.prepare('SELECT id FROM reservations WHERE code = ?').get(booked.data.code);
+  const r = (await call('GET', `/api/reservations/${id}`)).data;
+  assert.deepEqual([r.pickup_branch_name, r.return_branch_name, r.total], ['AAA Aeropuerto', 'Domicilio: Casa', car.total]);
 });
