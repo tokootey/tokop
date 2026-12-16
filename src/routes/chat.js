@@ -129,8 +129,17 @@ function chatRoutes(db, { publicQuery = '', uploadsDir } = {}) {
     const all = db.prepare('SELECT * FROM branches WHERE active = 1').all();
     return all.length === 1 ? all[0] : null;
   };
+  // Los lugares en el orden del link: primero los que eligió la agencia (chat_places_first), el resto por nombre.
+  const places = () => {
+    const first = String(getSettings(db).chat_places_first || '').toUpperCase().split(',').map((c) => c.trim()).filter(Boolean);
+    const rank = (b) => (first.indexOf(b.code.toUpperCase()) + 1 || first.length + 1);
+    return db.prepare('SELECT code, name, express_24h FROM branches WHERE active = 1 ORDER BY name').all().sort((a, b) => rank(a) - rank(b));
+  };
   // Con entrega en hotel el auto sale de la oficina: la primera sucursal con personal.
-  const officeCode = () => (db.prepare('SELECT code FROM branches WHERE active = 1 ORDER BY express_24h, name').get() || {}).code;
+  const officeCode = () => {
+    const all = places();
+    return (all.find((b) => !b.express_24h) || all[0] || {}).code;
+  };
   const checkPickup = (req, code, pickup_at) => {
     const problem = pickupProblem(pickupBranch(code), pickup_at, agencyNow(req.settings.country)) || lastPickupProblem(req.settings, pickup_at);
     if (problem) fail(400, problem);
@@ -151,12 +160,12 @@ function chatRoutes(db, { publicQuery = '', uploadsDir } = {}) {
       hide_email: s.hide_customer_email === '1',
       pay_gateway: neopayment.configured(s), // con el banco conectado, el cliente elige pagar con tarjeta ahí mismo o dejar el pedido
 
-      hotel: s.chat_hotel === '1' ? { fee: (hotelExtra(db) || {}).price || 0 } : null,
+      hotel: s.chat_hotel === '1' ? { fee: (hotelExtra(db) || {}).price || 0, home: s.chat_home === '1' } : null,
       express_places: db.prepare('SELECT code FROM branches WHERE active = 1 AND express_24h = 1').all().map((x) => x.code),
       express_before: in24h(agencyNow(s.country)),
       amex_by_whatsapp: s.country === 'PA', // en Panamá, Amex se cobra aparte: el cliente lo pide por WhatsApp
       phone_hint: phoneHint(s.country),
-      branches: db.prepare('SELECT code, name FROM branches WHERE active = 1 ORDER BY name').all(),
+      branches: places().map(({ code, name }) => ({ code, name })),
       extras: db.prepare("SELECT code, name, price, charge_type, kind, deductible, categories FROM extras WHERE active = 1 AND price > 0 AND code <> 'HOTEL' AND kind <> 'recargo' ORDER BY kind DESC, name").all().map((x) => ({ ...x, categories: R.extraCodes(x) })),
       faq: parseFaq(s.chat_faq || FAQ_DEFAULT, s),
       confirm_wa: s.chat_confirm_wa === '1',
@@ -185,7 +194,8 @@ function chatRoutes(db, { publicQuery = '', uploadsDir } = {}) {
     // "Hoy" es el día de la agencia, no el del servidor: si no, de tardecita ya no dejaba reservar para el mismo día.
     if (pickup_at.slice(0, 10) < agencyNow(req.settings.country).slice(0, 10)) fail(400, 'La fecha de retiro ya pasó');
     const hotel = req.settings.chat_hotel === '1' && Boolean(b.hotel);
-    const pickupCode = hotel ? officeCode() : b.pickup_branch;
+    // deliver: false = retira en una sucursal y sólo la devolución es a domicilio.
+    const pickupCode = hotel && b.hotel.deliver !== false ? officeCode() : b.pickup_branch;
     checkPickup(req, pickupCode, pickup_at);
     const branch = pickupCode ? db.prepare('SELECT id FROM branches WHERE code = ? AND active = 1').get(str(pickupCode, 20)) : null;
     const returnBranch = b.return_branch ? db.prepare('SELECT id FROM branches WHERE code = ? AND active = 1').get(str(b.return_branch, 20)) : null;
@@ -228,7 +238,8 @@ function chatRoutes(db, { publicQuery = '', uploadsDir } = {}) {
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'El email no parece válido');
     const hotel = req.settings.chat_hotel === '1' && b.hotel && typeof b.hotel === 'object' ? b.hotel : null;
     if (hotel && (!str(hotel.name, 120) || !str(hotel.address, 200))) fail(400, 'Poné el nombre y la dirección del hotel');
-    const pickupCode = hotel ? officeCode() : str(b.pickup_branch, 20);
+    const delivers = Boolean(hotel) && hotel.deliver !== false;
+    const pickupCode = delivers ? officeCode() : str(b.pickup_branch, 20);
     checkPickup(req, pickupCode, normDateTime(str(b.pickup_at, 20)));
     if (inquiryOnly(db, normDateTime(str(b.pickup_at, 20)), normDateTime(str(b.return_at, 20))).has(str(b.category, 20))) fail(409, 'Ese auto se reserva hablando con la agencia por WhatsApp');
     // Conductor menor (con recargo o tarifa propia cargados): alquila por 2 días como mínimo.
@@ -268,17 +279,17 @@ function chatRoutes(db, { publicQuery = '', uploadsDir } = {}) {
     const rid = db.prepare('SELECT id FROM reservations WHERE code = ?').get(result.reservation.code).id;
     if (hotel) {
       try {
-        const h = saveHotel(db, rid, { ...hotel, deliver: 1, return: hotel.return ? 1 : 0 }, null, R.log);
+        const h = saveHotel(db, rid, { ...hotel, deliver: delivers ? 1 : 0, return: hotel.return ? 1 : 0 }, null, R.log);
         R.updateReservation(db, rid, { extras: withHotelExtra(db, R.getReservation(db, rid).extras, h) }, null);
       } catch {
         // la reserva ya entró: los datos del hotel los completa la agencia
       }
     }
     const place = pickupBranch(pickupCode);
-    const express = isExpress(agencyNow(s.country), normDateTime(str(b.pickup_at, 20)), Boolean(hotel) || Boolean(place && place.express_24h));
+    const express = isExpress(agencyNow(s.country), normDateTime(str(b.pickup_at, 20)), delivers || Boolean(place && place.express_24h));
     if (express) {
       db.prepare('UPDATE reservations SET express = 1 WHERE id = ?').run(rid);
-      R.log(db, rid, null, 'reserva_express', hotel ? 'Menos de 24 hs, entrega en hotel' : `Menos de 24 hs en ${place.name}`);
+      R.log(db, rid, null, 'reserva_express', delivers ? 'Menos de 24 hs, entrega en hotel' : `Menos de 24 hs en ${place.name}`);
     }
     // Lo que el cliente completó al reservar va directo a su ficha, sin pisar lo que ya cargó la agencia.
     const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v);

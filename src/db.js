@@ -675,6 +675,8 @@ const DEFAULT_SETTINGS = {
   customer_notes_docs: '0', // '1': las notas de la ficha del cliente salen en la reserva, el contrato y la factura, y la ficha suma notas internas (sólo administrador y operador)
   express_requires_payment: '0', // '1': la entrega express (pre-entrega) sólo se hace con la reserva paga
   chat_hotel: '0', // '1': el link de reservas ofrece llevar el auto al hotel del cliente
+  chat_home: '0', // '1': esa opción se llama "Entrega a domicilio (hotel, oficina o residencia)" y se elige también en la devolución
+  chat_places_first: '', // códigos de los lugares que salen primero en el link (TRA, VLU); el primero es además la oficina de donde sale el auto a domicilio
   chat_faq: '',
   chat_confirm_wa: '0', // '1': al terminar el pedido el cliente confirma por WhatsApp y no se le pide la tarjeta
   // Factura electrónica, sólo de prueba (src/invoicing): cada empresa carga sus datos fiscales.

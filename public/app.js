@@ -1915,8 +1915,13 @@ const HOTEL_FIELDS = [
   ['contact', 'Teléfono o contacto en el hotel', 'Recepción, nombre…'],
   ['notes', 'Indicaciones', 'A qué hora, a quién se lo damos…'],
 ];
-const hotelInputs = (h = {}, cls = 'qr-field') =>
-  HOTEL_FIELDS.map(([k, label, ph]) => `<label class="${cls}${k === 'notes' || k === 'address' ? ' full' : ''}">${label}<input name="h_${k}" maxlength="${k === 'notes' ? 500 : 200}" value="${esc(h[k] || '')}" placeholder="${esc(ph)}"/></label>`).join('');
+const HOME_LABELS = () => ({
+  name: [L('Hotel, oficina o residencia', 'Hotel, office or residence'), L('Ej.: nombre del hotel, de la empresa o "Casa"', 'E.g. hotel name, company name or "Home"')],
+  room: [L('Habitación, piso o apartamento', 'Room, floor or apartment'), ''],
+  contact: [L('Teléfono o contacto en el lugar', 'Phone or contact there'), L('Recepción, nombre…', 'Front desk, name…')],
+});
+const hotelInputs = (h = {}, cls = 'qr-field', own = {}) =>
+  HOTEL_FIELDS.map(([k, ...def]) => [k, ...(own[k] || def)]).map(([k, label, ph]) => `<label class="${cls}${k === 'notes' || k === 'address' ? ' full' : ''}">${label}<input name="h_${k}" maxlength="${k === 'notes' ? 500 : 200}" value="${esc(h[k] || '')}" placeholder="${esc(ph)}"/></label>`).join('');
 /* ---------- Seguros: los carga la agencia (Precios y lugares → Seguros); en cada reserva se elige uno ---------- */
 const insurances = () => (state.extras || []).filter((e) => e.kind === 'seguro' && e.active).sort((a, b) => a.price - b.price);
 const insurancePrice = (x, days) => {
@@ -7354,6 +7359,8 @@ on(/^\/asistente$/, async (view) => {
           <label class="full">Link de pago de la garantía<input name="deposit_link_url" type="url" maxlength="300" placeholder="https://" value="${esc(s.deposit_link_url || '')}"/></label>
           <label class="check full"><input type="checkbox" name="express_requires_payment" ${s.express_requires_payment === '1' ? 'checked' : ''}/> Entrega express sólo con la reserva paga</label>
           <label class="check full"><input type="checkbox" name="chat_hotel" ${s.chat_hotel === '1' ? 'checked' : ''}/> Ofrecer la entrega en hotel (con menos de 24 hs es express)</label>
+          ${proOn() ? `<label class="check full"><input type="checkbox" name="chat_home" ${s.chat_home === '1' ? 'checked' : ''}/> Llamarla "Entrega a domicilio (hotel, oficina o residencia)" y ofrecerla también en la devolución</label>
+          <label class="full">Lugares que salen primero (códigos separados por coma, por ejemplo TRA, VLU). El primero es la oficina de donde sale el auto a domicilio<input name="chat_places_first" maxlength="200" value="${esc(s.chat_places_first || '')}"/></label>` : ''}
           <label class="check full"><input type="checkbox" name="chat_confirm_wa" ${s.chat_confirm_wa === '1' ? 'checked' : ''}/> Al terminar el pedido, el cliente confirma por WhatsApp (no se le pide la tarjeta)</label>
           <label class="full">Preguntas frecuentes (una por línea: Pregunta | Respuesta)<textarea name="chat_faq" rows="7">${esc(s.chat_faq || s.chat_faq_default || '')}</textarea></label>
           <div class="actions full"><button class="btn primary" type="submit">Guardar</button></div>
@@ -7397,6 +7404,7 @@ on(/^\/asistente$/, async (view) => {
     f.chat_enabled = f.chat_enabled ? '1' : '0';
     f.express_requires_payment = f.express_requires_payment ? '1' : '0';
     f.chat_hotel = f.chat_hotel ? '1' : '0';
+    if (e.target.chat_home) f.chat_home = f.chat_home ? '1' : '0';
     f.chat_confirm_wa = f.chat_confirm_wa ? '1' : '0';
     await run(() => PUT('/settings', f), 'Link de reservas guardado');
     route(); // vuelve a dibujar la pantalla (el aviso de apagado y la vista previa)
@@ -7473,8 +7481,11 @@ async function bookingPage() {
     [3, '3 días'],
     [7, '1 semana'],
   ];
+  // Ajuste chat_home: la entrega es a domicilio (no sólo hotel) y se elige en el retiro y en la devolución.
+  const home = Boolean(cfg.hotel && cfg.hotel.home);
+  const hotelOption = home ? L('Entrega a domicilio (hotel, oficina o residencia)', 'Home delivery (hotel, office or residence)') : L('Hotel (te lo llevamos)', 'Hotel (we bring it to you)');
   const placeSelect = (name, label) =>
-    `<label class="qr-field">${label}<select name="${name}">${cfg.branches.map((b) => `<option value="${esc(b.code)}">${esc(b.name)}</option>`).join('')}${name === 'branch' && cfg.hotel ? `<option value="__hotel">${L('Hotel (te lo llevamos)', 'Hotel (we bring it to you)')}</option>` : ''}</select></label>`;
+    `<label class="qr-field">${label}<select name="${name}">${cfg.branches.map((b) => `<option value="${esc(b.code)}">${esc(b.name)}</option>`).join('')}${cfg.hotel && (home || name === 'branch') ? `<option value="__hotel">${hotelOption}</option>` : ''}</select></label>`;
   const extraPrice = (x) => `${money(x.price)}${x.charge_type === 'fijo' ? '' : ` ${L('por día', 'per day')}`}`;
   const page = publicPage(`
     <header class="pub-head quoter-head"><h1>${pubLogo(cfg) || esc(cfg.company)}</h1><p>${esc(cfg.welcome)}</p></header>
@@ -7489,10 +7500,10 @@ async function bookingPage() {
         <div class="chips">${QUICK.map(([n, label]) => `<button type="button" class="chip" data-days="${n}">${label}</button>`).join('')}</div>
         ${cfg.branches.length > 1 || cfg.hotel ? `<div class="qr-dates" style="margin-top:8px">${placeSelect('branch', L('Lugar de retiro', 'Pick-up place'))}${placeSelect('return_branch', L('Lugar de devolución', 'Return place'))}</div>` : ''}
         ${cfg.hotel ? `<div class="qr-hotel hidden" id="bk-hotel">
-          ${cfg.hotel.fee ? `<p class="hotel-fee">${ICON.money}<span>${L(`La entrega en hotel tiene un costo extra de <b>${money(cfg.hotel.fee)}</b>. Ya está sumado al precio.`, `Hotel delivery has an extra cost of <b>${money(cfg.hotel.fee)}</b>. It is already included in the price.`)}</span></p>` : ''}
-          <p class="muted">${L('Contanos en qué hotel estás para llevarte el auto.', 'Tell us which hotel you are staying at so we can bring the car.')}</p>
-          <div class="qr-hotel-grid">${hotelInputs()}</div>
-          <label class="check"><input type="checkbox" name="h_return" checked/> ${L('Devuelvo el auto en el mismo hotel', 'I will return the car at the same hotel')}</label>
+          ${cfg.hotel.fee ? `<p class="hotel-fee">${ICON.money}<span>${L(`La entrega ${home ? 'a domicilio' : 'en hotel'} tiene un costo extra de <b>${money(cfg.hotel.fee)}</b>. Ya está sumado al precio.`, `${home ? 'Home' : 'Hotel'} delivery has an extra cost of <b>${money(cfg.hotel.fee)}</b>. It is already included in the price.`)}</span></p>` : ''}
+          <p class="muted">${home ? L('Contanos a dónde te llevamos el auto o dónde lo pasamos a buscar.', 'Tell us where to bring the car or where to collect it.') : L('Contanos en qué hotel estás para llevarte el auto.', 'Tell us which hotel you are staying at so we can bring the car.')}</p>
+          <div class="qr-hotel-grid">${hotelInputs({}, 'qr-field', home ? HOME_LABELS() : {})}</div>
+          ${home ? '' : `<label class="check"><input type="checkbox" name="h_return" checked/> ${L('Devuelvo el auto en el mismo hotel', 'I will return the car at the same hotel')}</label>`}
         </div>` : ''}
         <p class="field-warn hidden" id="bk-express">${ICON.alert}${L('Reserva express: falta menos de 24 hs y no retirás en la oficina. Para confirmarla hay que pagar el total y subir tus datos y la foto de tu licencia.', 'Express booking: pick-up is in less than 24 hours and not at the office. To confirm it you must pay the total and upload your details and a photo of your license.')}</p>
       </section>
@@ -7575,13 +7586,15 @@ async function bookingPage() {
   });
   const days = () => Math.max(1, Math.round((to - from) / 86400000));
   const inHotel = () => Boolean(form.branch && form.branch.value === '__hotel');
+  const backHotel = () => (home ? form.return_branch.value === '__hotel' : inHotel() && form.h_return.checked);
+  const anyHotel = () => inHotel() || backHotel();
   // Con hotel el auto sale de la oficina (lo decide el servidor); si lo devuelve en el hotel, vuelve a la misma.
   const places = () => ({
     pickup_branch: inHotel() ? undefined : form.branch ? form.branch.value : cfg.branches[0] && cfg.branches[0].code,
-    return_branch: (inHotel() && form.h_return.checked) || !form.return_branch ? undefined : form.return_branch.value,
+    return_branch: backHotel() || !form.return_branch ? undefined : form.return_branch.value,
   });
   const set = () => {
-    if (cfg.hotel) $('#bk-hotel', form).classList.toggle('hidden', !inHotel());
+    if (cfg.hotel) $('#bk-hotel', form).classList.toggle('hidden', !anyHotel());
     $('#bk-express', form).classList.toggle('hidden', !((inHotel() || cfg.express_places.includes(places().pickup_branch)) && localISO(from) < cfg.express_before));
     form.from.value = localISO(from);
     form.to.value = localISO(to);
@@ -7694,7 +7707,7 @@ async function bookingPage() {
     const mine = ++lastLoad;
     $('#bk-cars', form).classList.add('loading');
     try {
-      const found = (await call('POST', '/quote', { pickup_at: localISO(from), return_at: localISO(to), ...places(), hotel: inHotel(), extras: [...picked], birth_date: form.birth_date.value })).options;
+      const found = (await call('POST', '/quote', { pickup_at: localISO(from), return_at: localISO(to), ...places(), hotel: anyHotel() ? { deliver: inHotel() } : undefined, extras: [...picked], birth_date: form.birth_date.value })).options;
       if (mine !== lastLoad) return;
       options = found;
       $('#bk-cars', form).classList.remove('loading');
@@ -7725,10 +7738,10 @@ async function bookingPage() {
     }
   });
   form.addEventListener('change', (e) => {
-    if (e.target.name === 'branch' && form.return_branch && !inHotel()) form.return_branch.value = form.branch.value; // lo normal: devuelve donde retira
+    if (e.target.name === 'branch' && form.return_branch && (home || !inHotel())) form.return_branch.value = form.branch.value; // lo normal: devuelve donde retira
     if (e.target.name === 'branch' || e.target.name === 'return_branch') {
       set();
-      if (e.target.name === 'branch' && inHotel()) form.h_name.focus();
+      if (e.target.value === '__hotel') form.h_name.focus();
       return load();
     }
     if (e.target.matches('[data-extra]')) {
@@ -7759,9 +7772,9 @@ async function bookingPage() {
     if (!o) return toast(L('Elegí un auto', 'Choose a car'), true);
     if (name.length < 3) return toast(L('Escribí tu nombre y apellido', 'Write your full name'), true);
     if (phone.replace(/\D/g, '').length < 6) return toast(L('Escribí tu WhatsApp con el código de país', 'Write your WhatsApp number with the country code'), true);
-    if (inHotel() && !(form.h_name.value.trim() && form.h_address.value.trim())) {
+    if (anyHotel() && !(form.h_name.value.trim() && form.h_address.value.trim())) {
       form.h_name.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      return toast(L('Completá el nombre y la dirección del hotel', 'Fill in the hotel name and address'), true);
+      return toast(home ? L('Completá el lugar y la dirección de la entrega a domicilio', 'Fill in the place and address for home delivery') : L('Completá el nombre y la dirección del hotel', 'Fill in the hotel name and address'), true);
     }
     if (!licenseOk()) return form.license_expiry.scrollIntoView({ block: 'center', behavior: 'smooth' });
     if (isYoung() && o.days < 2) return toast(L(`Si tenés menos de ${cfg.young_driver.age} años el alquiler mínimo es de 2 días`, `Drivers under ${cfg.young_driver.age} must rent for at least 2 days`), true);
@@ -7772,7 +7785,7 @@ async function bookingPage() {
         pickup_at: localISO(from),
         return_at: localISO(to),
         ...places(),
-        hotel: inHotel() ? { ...hotelFrom(form), return: form.h_return.checked } : undefined,
+        hotel: anyHotel() ? { ...hotelFrom(form), deliver: inHotel(), return: backHotel() } : undefined,
         extras: [...picked],
         category: o.code,
         name,
