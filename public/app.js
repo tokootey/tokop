@@ -1308,15 +1308,16 @@ on(/^\/alquileres$/, async (view) => {
 }, 'reservas');
 
 /* ============================================================
-   Caja diaria: lo que entró y salió en el día, por sucursal
+   Caja: lo que entró y salió en el día (o entre dos fechas), por sucursal y por cuenta
    ============================================================ */
-/** PDF del cierre de caja (A4): una fila por movimiento y los totales por forma de pago. */
-function buildCashPdf(c, branchName) {
+/** PDF del cierre de caja (A4): una fila por movimiento y los totales por forma de pago. Con `account`, los movimientos de esa sola cuenta. */
+function buildCashPdf(c, branchName, account = '') {
   const { jsPDF } = window.jspdf;
   const doc = localizePdf(new jsPDF({ unit: 'mm', format: 'a4' }));
   const table = (opts) => (typeof window.autoTable === 'function' ? window.autoTable(doc, localizeTable(opts)) : doc.autoTable(localizeTable(opts)));
   const M = 15;
-  const day = `${c.date.slice(8, 10)}/${c.date.slice(5, 7)}/${c.date.slice(0, 4)}`;
+  const oneDay = c.date === c.to;
+  const day = oneDay ? fmtD(c.date) : `${fmtD(c.date)} - ${fmtD(c.to)}`;
   // Con el ajuste public_branding, el logo va arriba a la izquierda, en lugar del nombre.
   const logo = String(state.settings.public_branding) === '1' && /^data:image\/(png|jpeg)/.test(state.settings.company_logo || '') ? state.settings.company_logo : null;
   if (logo) {
@@ -1324,34 +1325,37 @@ function buildCashPdf(c, branchName) {
     const lh = Math.min(16, (p.height / p.width) * 45);
     doc.addImage(logo, p.fileType, M, 9, (p.width / p.height) * lh, lh);
   } else doc.setFont('helvetica', 'bold').setFontSize(16).text(state.settings.company_name || '', M, 20);
-  doc.setFont('helvetica', 'bold').setFontSize(12).text('CAJA DIARIA', 210 - M, 19, { align: 'right' });
+  doc.setFont('helvetica', 'bold').setFontSize(12).text(oneDay && !account ? 'CAJA DIARIA' : 'MOVIMIENTOS DE CAJA', 210 - M, 19, { align: 'right' });
   doc.setFont('helvetica', 'normal').setFontSize(10).text(`${day} · ${branchName}`, 210 - M, 25, { align: 'right' });
+  if (account) doc.text(account, 210 - M, 30, { align: 'right' });
   const styles = { fontSize: 9, cellPadding: 1.5, lineColor: [200, 200, 200], lineWidth: 0.2, textColor: [17, 17, 17] };
   const headStyles = { fillColor: [31, 41, 55], textColor: 255 };
   table({
     theme: 'grid',
-    startY: 32,
+    startY: account ? 36 : 32,
     margin: { left: M, right: M },
     styles,
     headStyles,
     columnStyles: { 5: { halign: 'right' } },
-    head: [['Hora', 'Referencia', 'Cliente', 'Movimiento', 'Forma de pago', 'Monto']],
+    head: [[oneDay ? 'Hora' : 'Fecha', 'Referencia', 'Cliente', 'Movimiento', 'Forma de pago', 'Monto']],
     body: c.rows.length
-      ? c.rows.map((p) => [p.at.slice(11, 16), [p.code, p.reference].filter(Boolean).join(' · '), p.customer_name, PAYMENT_KINDS[p.kind] || p.kind, p.method, money(p.amount)])
+      ? c.rows.map((p) => [oneDay ? p.at.slice(11, 16) : `${fmtD(p.at)} ${p.at.slice(11, 16)}`, [p.code, p.reference].filter(Boolean).join(' · '), p.customer_name, PAYMENT_KINDS[p.kind] || p.kind, p.method, money(p.amount)])
       : [[{ content: 'Sin movimientos', colSpan: 6 }]],
   });
   table({
     theme: 'grid',
     startY: doc.lastAutoTable.finalY + 6,
+    pageBreak: 'avoid', // los totales, juntos en una misma hoja
     margin: { left: 210 - M - 80, right: M },
     styles,
     headStyles,
     columnStyles: { 1: { halign: 'right' } },
     head: [['Totales', '']],
-    body: [...c.by_method.map((m) => [m.method, money(m.amount)]), [{ content: 'Total del día', styles: { fontStyle: 'bold' } }, { content: money(c.total), styles: { fontStyle: 'bold' } }]],
+    body: [...c.by_method.map((m) => [m.method, money(m.amount)]), [{ content: oneDay ? 'Total del día' : 'Total', styles: { fontStyle: 'bold' } }, { content: money(c.total), styles: { fontStyle: 'bold' } }]],
   });
   doc.setFontSize(8).setTextColor(120).text(`Emitido el ${new Date().toLocaleString(locale())} por ${state.user.name}.`, M, 290);
-  return { doc, filename: `caja-${c.date}.pdf` };
+  const name = ['caja', c.date, oneDay ? '' : `a-${c.to}`, account.replace(/[^\p{L}\d]+/gu, '-')].filter(Boolean).join('-');
+  return { doc, filename: `${name}.pdf` };
 }
 /** Resumen para el chofer (A4): lo que pagó y lo que debe hasta hoy. `d` es lo mismo que ve en su link de pagos. */
 function buildStatementPdf(r, d) {
@@ -1501,37 +1505,57 @@ on(/^\/facturas$/, async (view) => {
 
 on(/^\/caja$/, async (view) => {
   let date = ymd(new Date());
-  let cash;
+  let to = date;
+  let account = ''; // una sola forma de pago, para comparar con el resumen del banco
   const branchName = () => (state.branches.find((b) => String(b.id) === String(state.branch)) || { name: 'Todas las sucursales' }).name;
   const load = async () => {
-    cash = await GET(`/cash?date=${date}${branchQS('&')}`);
+    const all = await GET(`/cash?date=${date}&to=${to}${branchQS('&')}`);
+    const accounts = all.by_method.map((m) => m.method);
+    if (account && !accounts.includes(account)) accounts.push(account);
+    const by_method = all.by_method.filter((m) => m.method === account);
+    const cash = account ? { ...all, rows: all.rows.filter((p) => p.method === account), by_method, total: by_method.length ? by_method[0].amount : 0 } : all;
+    const oneDay = date === to;
+    const today = ymd(new Date());
     view.innerHTML = `
       <div class="page-head"><h1>Caja diaria</h1><button class="btn primary" id="cash-pdf">PDF para enviar</button></div>
-      <div class="toolbar"><label>Día<input type="date" id="cash-date" value="${date}" max="${ymd(new Date())}"/></label><span class="muted">${esc(branchName())}</span></div>
-      <div class="chips">${cash.by_method.map((m) => `<span class="chip">${esc(m.method)}: <b>${money(m.amount)}</b></span>`).join('')}<span class="chip on">Total del día: <b>${money(cash.total)}</b></span></div>
+      <div class="toolbar"><label>Desde<input type="date" id="cash-date" value="${date}" max="${today}"/></label><label>Hasta<input type="date" id="cash-to" value="${to}" max="${today}"/></label>
+        <label>Cuenta<select id="cash-account"><option value="">Todas</option>${accounts.map((m) => `<option value="${esc(m)}"${m === account ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></label><span class="muted">${esc(branchName())}</span></div>
+      <div class="chips">${cash.by_method.map((m) => `<span class="chip">${esc(m.method)}: <b>${money(m.amount)}</b></span>`).join('')}<span class="chip on">${oneDay ? 'Total del día' : 'Total'}: <b>${money(cash.total)}</b></span></div>
       ${
         cash.rows.length
-          ? `<div class="table-wrap"><table><thead><tr><th>Hora</th><th>Referencia</th><th>Cliente</th><th>Movimiento</th><th>Forma de pago</th><th class="right">Monto</th></tr></thead><tbody>
+          ? `<div class="table-wrap"><table><thead><tr><th>${oneDay ? 'Hora' : 'Fecha'}</th><th>Referencia</th><th>Cliente</th><th>Movimiento</th><th>Forma de pago</th><th class="right">Monto</th></tr></thead><tbody>
           ${cash.rows
             .map(
               (p) => `<tr class="click" data-href="#/reservas/${p.reservation_id}">
-                <td>${esc(p.at.slice(11, 16))}</td><td class="nowrap"><b>${esc(p.code)}</b>${p.reference ? `<br><small class="muted">${esc(p.reference)}</small>` : ''}</td>
+                <td>${oneDay ? '' : `${fmtD(p.at)} `}${esc(p.at.slice(11, 16))}</td><td class="nowrap"><b>${esc(p.code)}</b>${p.reference ? `<br><small class="muted">${esc(p.reference)}</small>` : ''}</td>
                 <td>${esc(p.customer_name)}</td><td>${esc(PAYMENT_KINDS[p.kind] || p.kind)}</td><td>${esc(p.method)}</td><td class="right nowrap">${money(p.amount)}</td></tr>`,
             )
             .join('')}</tbody></table></div>`
-          : '<div class="card muted">No hay movimientos de caja ese día.</div>'
+          : `<div class="card muted">No hay movimientos de caja ${oneDay ? 'ese día' : 'en esas fechas'}.</div>`
       }
-      <p class="muted">La garantía en efectivo suma a la caja y su devolución resta. La garantía con tarjeta no entra: es una preautorización.</p>`;
+      <p class="muted">La garantía en efectivo suma a la caja y su devolución resta. La garantía con tarjeta no entra: es una preautorización. Los gastos no están en esta lista.</p>`;
+    // Al elegir otro "Desde" queda ese solo día, como siempre; "Hasta" lo estira.
     $('#cash-date').addEventListener('change', (e) => {
+      const was = date;
       date = e.target.value || date;
+      if (to === was || to < date) to = date;
+      run(load);
+    });
+    $('#cash-to').addEventListener('change', (e) => {
+      to = e.target.value || date;
+      if (to < date) date = to;
+      run(load);
+    });
+    $('#cash-account').addEventListener('change', (e) => {
+      account = e.target.value;
       run(load);
     });
     $('#cash-pdf').addEventListener('click', () => {
       if (!window.jspdf) return toast('No se pudo cargar el generador de PDF. Recargá la página e intentá de nuevo.', true);
-      const { doc, filename } = buildCashPdf(cash, branchName());
+      const { doc, filename } = buildCashPdf(cash, branchName(), account);
       const file = new File([doc.output('blob')], filename, { type: 'application/pdf' });
       // En el celular se abre el menú de compartir (WhatsApp, email); en la compu se descarga.
-      if (navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file], title: `Caja ${date}` }).catch(() => {});
+      if (navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file], title: filename }).catch(() => {});
       else downloadBlob(file, filename);
     });
   };
@@ -2439,7 +2463,7 @@ on(/^\/mas$/, async (view) => {
     <div class="mas">
       ${tile('#/reservas', 'Todas las reservas', 'Buscar, filtrar y ver las anteriores', ICON.list)}
       ${tile('#/alquileres', 'Alquileres activos', 'Los autos que están en la calle, con planilla para Excel', ICON.list, 'green')}
-      ${tile('#/caja', 'Caja diaria', 'Los cobros del día por sucursal, con el PDF del cierre', ICON.money, 'green')}
+      ${tile('#/caja', 'Caja diaria', 'Los cobros del día o entre dos fechas, por cuenta, con su PDF', ICON.money, 'green')}
       ${seesReceivables() ? tile('#/cobrar', 'Cuentas por cobrar', 'Los contratos con saldo sin cobrar, con planilla para Excel y PDF', ICON.money, 'green') : ''}
       ${invoiceNaming() ? tile('#/facturas', 'Facturas del mes', 'Los contratos con el auto ya devuelto, con su total, lo cobrado y el saldo', ICON.list, 'green') : ''}
       ${isContable() ? '' : tile('#/reservas/completa', 'Reserva con más opciones', 'Adicionales, descuento, vuelo, otro lugar de devolución', ICON.plus)}
