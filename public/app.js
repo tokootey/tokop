@@ -1554,8 +1554,8 @@ on(/^\/caja$/, async (view) => {
       if (!window.jspdf) return toast('No se pudo cargar el generador de PDF. Recargá la página e intentá de nuevo.', true);
       const { doc, filename } = buildCashPdf(cash, branchName(), account);
       const file = new File([doc.output('blob')], filename, { type: 'application/pdf' });
-      // En el celular se abre el menú de compartir (WhatsApp, email); en la compu se descarga.
-      if (navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file], title: filename }).catch(() => {});
+      // En el celular se abre el menú de compartir (WhatsApp, email); en la compu se descarga (Chrome de Windows también sabe compartir).
+      if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file], title: filename }).catch(() => {});
       else downloadBlob(file, filename);
     });
   };
