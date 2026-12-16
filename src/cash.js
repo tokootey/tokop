@@ -33,12 +33,14 @@ function cashRows(db, from, to, branch) {
     .map(({ created_at, ...p }) => ({ ...p, at: fmtLocal(toAgency(new Date(`${created_at.replace(' ', 'T')}Z`))), amount: round2((SIGN[p.kind] || 1) * p.amount) }));
 }
 
-function cashDay(db, date, branch) {
-  const rows = cashRows(db, date, date, branch);
+/** La caja de un día o, con `to`, de varios días seguidos. */
+function cashDay(db, date, branch, to = date) {
+  const rows = cashRows(db, date, to, branch);
   const byMethod = {};
   for (const p of rows) byMethod[p.method] = round2((byMethod[p.method] || 0) + p.amount);
   return {
     date,
+    to,
     rows,
     by_method: Object.entries(byMethod).map(([method, amount]) => ({ method, amount })),
     total: round2(rows.reduce((a, p) => a + p.amount, 0)),

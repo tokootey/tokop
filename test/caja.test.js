@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { start } = require('./etapa2-helper');
-const { nowLocal } = require('../src/util');
+const { nowLocal, fmtLocal } = require('../src/util');
 
 test('caja diaria: la garantía en efectivo suma, su devolución resta y la de tarjeta no entra', async () => {
   const app = await start();
@@ -37,6 +37,13 @@ test('caja diaria: la garantía en efectivo suma, su devolución resta y la de t
     assert.deepEqual(one.rows.map((p) => p.amount), [150, 200, -200, -20, 30]);
     assert.equal((await call('GET', `/api/cash?branch=2&date=${today}`)).data.total, 80);
     assert.equal((await call('GET', '/api/cash?date=2020-01-01')).data.rows.length, 0);
+
+    // Entre dos fechas, con los dos días incluidos: entra también el pago viejo. Al revés, queda el primer día solo.
+    const before = fmtLocal(new Date(Date.now() - 3 * 86400000)).slice(0, 10);
+    const range = (await call('GET', `/api/cash?date=${before}&to=${today}`)).data;
+    assert.deepEqual([range.date, range.to, range.rows[0].amount, range.rows.length, range.total], [before, today, 999, 7, 1239]);
+    assert.deepEqual(range.by_method, [{ method: 'efectivo', amount: 1089 }, { method: 'tarjeta', amount: 150 }]);
+    assert.equal((await call('GET', `/api/cash?date=${today}&to=${before}`)).data.total, 240);
   } finally {
     app.close();
   }

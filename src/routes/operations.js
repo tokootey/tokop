@@ -387,7 +387,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     );
   });
 
-  // --- Caja diaria: los cobros y devoluciones de un día, por sucursal ---
+  // --- Caja: los cobros y devoluciones de un día (o de varios, con ?to=), por sucursal ---
   // Total final (con los cargos de la devolución y los sueltos) y lo cobrado de un contrato: lo usan Facturas del mes y Cuentas por cobrar.
   const CONTRACT_MONEY = `COALESCE(k.final_total, r.total) + (SELECT COALESCE(SUM(x.amount), 0) FROM rental_charges x WHERE x.reservation_id = r.id) AS total,
                 (SELECT COALESCE(SUM(CASE WHEN p.kind = 'pago' THEN p.amount WHEN p.kind = 'devolucion' THEN -p.amount ELSE 0 END), 0) FROM payments p WHERE p.reservation_id = r.id) AS paid`;
@@ -435,7 +435,11 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     const sum = (k) => cents(rows.reduce((a, x) => a + x[k], 0));
     res.json({ month, rows, total: sum('total'), paid: sum('paid'), pending: sum('pending') });
   });
-  router.get('/cash', (req, res) => res.json(cashDay(db, (normDateTime(req.query.date) || nowLocal()).slice(0, 10), branchOf(req))));
+  router.get('/cash', (req, res) => {
+    const date = (normDateTime(req.query.date) || nowLocal()).slice(0, 10);
+    const to = (normDateTime(req.query.to) || date).slice(0, 10);
+    res.json(cashDay(db, date, branchOf(req), to < date ? date : to));
+  });
 
   // --- Planning (grilla vehículos x días) ---
   router.get('/planning', (req, res) => {
