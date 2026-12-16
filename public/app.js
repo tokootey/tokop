@@ -2201,7 +2201,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       <section>
         <h2>¿Quién lo alquila?</h2>
         <div style="display:flex;flex-direction:column;gap:8px">
-          ${settingOn('customer_search') ? '<label class="qr-field">Buscar cliente existente<input type="search" id="qr-find" autocomplete="off" placeholder="Nombre, documento o WhatsApp" aria-controls="qr-found"></label><div class="cars" id="qr-found" role="status"></div>' : ''}
+          ${settingOn('customer_search') ? '<label class="qr-field">Buscar cliente existente<input type="search" id="qr-find" autocomplete="off" placeholder="Nombre o documento" aria-controls="qr-found"></label><div class="cars" id="qr-found" role="status"></div>' : ''}
           <label class="qr-field">Documento (${state.settings.country === 'AR' ? 'DNI, pasaporte o CUIT' : 'cédula, pasaporte o RUC'})${proOn() ? ' <span class="req">*</span>' : ''}<input name="doc" autocomplete="off" maxlength="40" aria-describedby="err-doc qr-known"></label>
           <p class="field-error hidden" data-err="doc" id="err-doc"></p>
           <p class="muted hidden" id="qr-known" role="status"></p>
@@ -2335,7 +2335,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       setKnown(c);
     }));
   };
-  // Ajuste customer_search: buscar al cliente ya cargado por nombre, documento o WhatsApp, sin pasar por "Más opciones".
+  // Ajuste customer_search: buscar al cliente ya cargado por nombre o documento, sin pasar por "Más opciones".
   const find = $('#qr-find', form);
   if (find) {
     const box = $('#qr-found', form);
@@ -2346,7 +2346,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       const q = find.value.trim();
       if (q.length < 2) return (box.innerHTML = '');
       t = setTimeout(async () => {
-        const got = (await GET(`/customers?q=${encodeURIComponent(q)}`).catch(() => [])).slice(0, 8);
+        const got = (await GET(`/customers?by=full_name,doc_number&q=${encodeURIComponent(q)}`).catch(() => [])).slice(0, 8);
         if (q !== find.value.trim()) return; // ya se escribió otra cosa
         rows = got;
         box.innerHTML = rows.length
@@ -2470,7 +2470,7 @@ on(/^\/mas$/, async (view) => {
       ${tile('#/alquileres', 'Alquileres activos', 'Los autos que están en la calle, con planilla para Excel', ICON.list, 'green')}
       ${tile('#/caja', 'Caja diaria', 'Los cobros del día o entre dos fechas, por cuenta, con su PDF', ICON.money, 'green')}
       ${seesReceivables() ? tile('#/cobrar', 'Cuentas por cobrar', 'Los contratos con saldo sin cobrar, con planilla para Excel y PDF', ICON.money, 'green') : ''}
-      ${invoiceNaming() ? tile('#/facturas', 'Facturas del mes', 'Los contratos con el auto ya devuelto, con su total, lo cobrado y el saldo', ICON.list, 'green') : ''}
+      ${invoiceNaming() && (admin || !settingOn('billing_admin')) ? tile('#/facturas', 'Facturas del mes', 'Los contratos con el auto ya devuelto, con su total, lo cobrado y el saldo', ICON.list, 'green') : ''}
       ${isContable() ? '' : tile('#/reservas/completa', 'Reserva con más opciones', 'Adicionales, descuento, vuelo, otro lugar de devolución', ICON.plus)}
       ${tile('#/clientes', 'Clientes', 'Datos, licencia y sus reservas', ICON.user)}
       ${tile('#/flota?estado=mantenimiento', 'Taller', 'Autos en el taller: mandar, sacar y su historial', ICON.wrench, 'warm')}
@@ -2918,7 +2918,8 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         `Devolución · ${r.code}`,
         formHtml(
           [
-            { name: 'in_at', label: 'Fecha y hora de devolución', type: 'datetime-local', required: true },
+            // Ajuste return_now: se ve, pero no se cambia (la pone el servidor al guardar).
+            { name: 'in_at', label: 'Fecha y hora de devolución', type: 'datetime-local', required: true, attrs: settingOn('return_now') ? 'readonly' : '' },
             { name: 'return_branch_id', label: 'Sucursal de devolución', type: 'select', options: branchOptions, required: true },
             { name: 'in_km', label: `Km de llegada (salió con ${c.out_km})`, type: 'number', required: true, attrs: `min="${c.out_km}"` },
             { name: 'in_fuel', label: `Combustible (salió con ${c.out_fuel}/8)`, type: 'select', options: FUEL_OPTS, required: true },
@@ -4313,7 +4314,7 @@ async function openVehiclePapers(v) {
 
 const FUEL_OPTS = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n === 8 ? '8/8 (lleno)' : n === 0 ? '0/8 (vacío)' : `${n}/8`]);
 // Se anulan sólo movimientos de hoy, y no los que anotó el banco (el servidor lo vuelve a controlar).
-const canVoid = (p) => isAdmin() && payToolsOn() && stampLocal(p.created_at).slice(0, 10) === localISO(new Date()).slice(0, 10) && !/^neopayment /.test(p.reference || '');
+const canVoid = (p) => (isAdmin() || (settingOn('staff_void') && state.user?.role === 'operador')) && payToolsOn() && stampLocal(p.created_at).slice(0, 10) === localISO(new Date()).slice(0, 10) && !/^neopayment /.test(p.reference || '');
 const PAYMENT_KINDS = { pago: 'Pago', devolucion: 'Devolución de dinero', garantia: 'Garantía (depósito)', devolucion_garantia: 'Devolución de garantía', recargo: 'Recargo PayPal' };
 
 /**
@@ -6305,6 +6306,9 @@ on(/^\/config$/, async (view) => {
       { name: 'tax_breakdown', label: 'Reserva, contrato y factura muestran el importe gravable y el impuesto por separado, antes del total', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'agreed_price', label: 'Precio final acordado también al crear la reserva; con precio acordado, el voucher y el contrato muestran un solo renglón con ese precio (sin la tarifa)', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'payment_tools', label: 'Pagos: repartir un cobro entre alquiler y garantía, descontar cargos de la garantía retenida y anular movimientos del día (anular, sólo administradores)', type: 'checkbox', full: true, when: () => !choferesMode() },
+      { name: 'staff_void', label: 'Anular movimientos del día: también los operadores, no sólo el administrador (se pide el motivo y queda quién lo anuló)', type: 'checkbox', full: true, when: () => proOn() && payToolsOn() && !choferesMode() },
+      { name: 'billing_admin', label: 'Facturas del mes: la ve sólo el administrador', type: 'checkbox', full: true, when: () => proOn() && invoiceNaming() && !choferesMode() },
+      { name: 'return_now', label: 'Devolución con la fecha del momento: al recibir el auto la fecha y la hora no se pueden cambiar', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'reserve_by_category', label: 'En "Nueva reserva" se elige la categoría y no la patente (el auto se asigna después, al entregar)', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'public_branding', label: 'Logo de la agencia y "N.º de reserva" en las páginas que ve el cliente (contrato para firmar y tarjeta) y en la pantalla de la reserva, y logo en el cierre de caja', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'hide_deductible', label: 'No mostrar la franquicia del seguro: la cobertura figura sólo con su nombre en la reserva, los mensajes al cliente y el contrato', type: 'checkbox', full: true, when: () => !choferesMode() },
@@ -6318,7 +6322,7 @@ on(/^\/config$/, async (view) => {
       { name: 'sign_here', label: 'Botón "Firmar en esta pantalla" en la reserva: abre el contrato para que el cliente firme en la tablet o la computadora de la agencia, sin mandarle el link', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'quick_return', label: 'Botón "Recibir sin inspección": el auto se recibe sin km, combustible ni fotos, y la inspección se completa después; el auto queda libre para otro contrato y el anterior sigue abierto', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'fleet_by_branch', label: 'Autos por sucursal: cada usuario sólo ve, asigna y entrega los autos de su propia sucursal (los usuarios sin sucursal ven todos)', type: 'checkbox', full: true, when: () => !choferesMode() },
-      { name: 'customer_search', label: 'Buscador de clientes en la reserva nueva: se busca al cliente ya cargado por nombre, documento o WhatsApp y se completan sus datos', type: 'checkbox', full: true, when: () => !choferesMode() },
+      { name: 'customer_search', label: 'Buscador de clientes en la reserva nueva: se busca al cliente ya cargado por nombre o documento y se completan sus datos', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'inspection_videos', label: 'Videos en la inspección: junto con las fotos de la entrega y la devolución se pueden subir videos cortos (hasta 40 MB cada uno y 4 por reserva)', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'date_typing', label: 'Fechas escritas a mano: en los formularios la fecha se puede tipear como DD/MM/AAAA, además de elegirla en el calendario', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'jurisdiction', label: 'Jurisdicción del contrato (tribunales de...)', full: true },
@@ -8218,17 +8222,17 @@ async function docsPage() {
     license_number: [L('Licencia de conducir N°', 'Driver license number'), 'text'],
     license_expiry: [L('Vencimiento de la licencia', 'License expiry date'), 'date'],
   };
-  const PHOTOS = { carnet_frente: L('Licencia de conducir: frente', 'Driver license: front'), carnet_dorso: L('Licencia de conducir: dorso', 'Driver license: back'), dni_frente: L('Cédula o documento', 'ID card'), pasaporte: L('Pasaporte', 'Passport') };
+  const PHOTOS = { ...(d.no_drive ? {} : { carnet_frente: L('Licencia de conducir: frente', 'Driver license: front'), carnet_dorso: L('Licencia de conducir: dorso', 'Driver license: back') }), dni_frente: L('Cédula o documento', 'ID card'), pasaporte: L('Pasaporte', 'Passport') };
   const done = new Set(d.photos);
   const page = publicPage(`<div class="pub-head"><h1>${title}</h1><p>${esc(d.company)} · ${esc(d.code)}</p></div>
     <form class="card stack" id="docs" novalidate>
-      <p>${L(`Hola ${esc(d.name)}. Para entregarte el auto necesitamos estos datos y las fotos de tu licencia y tu documento.`, `Hi ${esc(d.name)}. To hand over the car we need these details and photos of your license and ID.`)}</p>
+      <p>${L(`Hola ${esc(d.name)}. Para entregarte el auto necesitamos estos datos y ${d.no_drive ? 'la foto' : 'las fotos de tu licencia y'} ${d.no_drive ? 'de tu documento' : 'tu documento'}.`, `Hi ${esc(d.name)}. To hand over the car we need these details and ${d.no_drive ? 'a photo of your ID' : 'photos of your license and ID'}.`)}</p>
       ${d.missing.map((f) => `<label class="qr-field">${FIELDS[f][0]}<input name="${f}" type="${FIELDS[f][1]}" maxlength="200" ${f === 'license_number' ? '' : 'required'}></label>`).join('')}
       <h2 style="margin:8px 0 0">${L('Fotos', 'Photos')}</h2>
       ${Object.entries(PHOTOS)
         .map(([k, label]) => `<div class="stack"><input type="file" accept="image/*" data-photo="${k}" hidden/><button class="btn${done.has(k) ? ' ok' : ''}" type="button" data-pick="${k}">${done.has(k) ? '✓ ' : ''}${label}${k.startsWith('carnet') ? ' *' : ''}</button></div>`)
         .join('')}
-      <p class="muted" style="margin:0;font-size:13px">${L('* Obligatorias: la licencia de los dos lados y la cédula o el pasaporte.', '* Required: both sides of your license, and your ID card or passport.')}</p>
+      <p class="muted" style="margin:0;font-size:13px">${d.no_drive ? L('* Obligatoria: la cédula o el pasaporte.', '* Required: your ID card or passport.') : L('* Obligatorias: la licencia de los dos lados y la cédula o el pasaporte.', '* Required: both sides of your license, and your ID card or passport.')}</p>
       <p id="docs-status" class="muted" role="status"></p>
       <button class="btn primary big" type="submit">${L('Enviar mis datos', 'Send my details')}</button>
       ${d.amex_phone ? `<p class="muted" style="margin:0">${L('¿Pagás con American Express? Escribinos al', 'Paying with American Express? Message us at')} <a href="https://wa.me/${esc(d.amex_phone.replace(/\D/g, ''))}">${esc(d.amex_phone)}</a>.</p>` : ''}
@@ -8267,8 +8271,8 @@ async function docsPage() {
       status.textContent = L('Completá todos los datos.', 'Please fill in all the details.');
       return form[empty].focus();
     }
-    if (!done.has('carnet_frente')) return void (status.textContent = L('Falta la foto del frente de tu licencia de conducir.', 'The photo of the front of your driver license is missing.'));
-    if (!done.has('carnet_dorso')) return void (status.textContent = L('Falta la foto del dorso de tu licencia de conducir.', 'The photo of the back of your driver license is missing.'));
+    if (!d.no_drive && !done.has('carnet_frente')) return void (status.textContent = L('Falta la foto del frente de tu licencia de conducir.', 'The photo of the front of your driver license is missing.'));
+    if (!d.no_drive && !done.has('carnet_dorso')) return void (status.textContent = L('Falta la foto del dorso de tu licencia de conducir.', 'The photo of the back of your driver license is missing.'));
     if (!done.has('dni_frente') && !done.has('pasaporte')) return void (status.textContent = L('Falta la foto de tu cédula o de tu pasaporte.', 'The photo of your ID card or passport is missing.'));
     const body = Object.fromEntries(d.missing.map((f) => [f, form[f].value.trim()]));
     const res = await fetch(url + empresaQuery(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

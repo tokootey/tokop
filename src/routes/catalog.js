@@ -42,8 +42,11 @@ function crud(db, { table, fields, required = [], order = 'id', search = [], com
     const params = [];
     const where = [];
     if (req.query.q && search.length) {
-      const ors = search.map((f) => `${f} LIKE ?`);
-      for (let i = 0; i < search.length; i++) params.push(`%${req.query.q}%`);
+      // ?by=campo,campo: buscar sólo en esos (el buscador de la reserva nueva no mira el teléfono).
+      const by = String(req.query.by || '').split(',');
+      const cols = search.some((f) => by.includes(f)) ? search.filter((f) => by.includes(f)) : search;
+      const ors = cols.map((f) => `${f} LIKE ?`);
+      for (let i = 0; i < cols.length; i++) params.push(`%${req.query.q}%`);
       // `compact`: campos que se encuentran aunque se escriban con otros guiones, puntos o espacios (el documento).
       const key = compactDoc(req.query.q);
       for (const f of key ? compact : []) {

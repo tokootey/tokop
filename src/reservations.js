@@ -702,7 +702,9 @@ function checkinInput(db, id, input) {
   if (!(inKm >= r.contract.out_km)) fail(400, `El km de devolución debe ser mayor o igual al de salida (${r.contract.out_km})`);
   const inFuel = Number(input.in_fuel);
   if (!(inFuel >= 0 && inFuel <= 8)) fail(400, 'Combustible: valor entre 0 y 8 (octavos)');
-  return { r, inKm, inFuel, inAt: normDateTime(input.in_at) || nowLocal() };
+  // Ajuste return_now: vale el momento en que entra el auto (o en que se recibió sin inspección), no la fecha que se escriba.
+  const inAt = getSettings(db).return_now === '1' ? r.contract.received_at || nowLocal() : normDateTime(input.in_at) || nowLocal();
+  return { r, inKm, inFuel, inAt };
 }
 
 /** Antes de cerrar la devolución: km recorridos, km de más, combustible faltante y los cargos que saldrían. No guarda nada. */
@@ -888,7 +890,7 @@ function chargeDeposit(db, id, input, userId) {
   return getReservation(db, r.id);
 }
 
-/** Anula un movimiento mal cargado (ajuste payment_tools, sólo administradores): sale de payments y queda en payments_voided con el motivo. */
+/** Anula un movimiento mal cargado (ajuste payment_tools; quién puede, lo decide la ruta): sale de payments y queda en payments_voided con el motivo. */
 function voidPayment(db, id, paymentId, input, userId) {
   if (!paymentTools(db)) fail(403, 'Esta agencia no tiene activado anular movimientos');
   const p = db.prepare('SELECT * FROM payments WHERE id = ? AND reservation_id = ?').get(Number(paymentId), Number(id));

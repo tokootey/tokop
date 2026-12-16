@@ -271,9 +271,10 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     if (((req.body || {}).kind || 'pago') === 'pago') paylinks.afterPayment(db, r.id, Number(req.body.amount)).catch(() => {});
     res.json(r);
   });
-  // Ajuste payment_tools: descontar un cargo de la garantía retenida y anular un movimiento del día (esto último, sólo administradores).
+  // Ajuste payment_tools: descontar un cargo de la garantía retenida y anular un movimiento del día (esto último, sólo administradores, o también el operador con staff_void).
   router.post('/reservations/:id/deposit-charge', (req, res) => res.json(R.chargeDeposit(db, req.params.id, req.body || {}, req.user.id)));
-  router.post('/reservations/:id/payments/:payment/void', requireAdmin, (req, res) => res.json(R.voidPayment(db, req.params.id, req.params.payment, req.body || {}, req.user.id)));
+  const canVoid = (req, res, next) => (req.user && req.user.role === 'operador' && getSettings(db).staff_void === '1' ? next() : requireAdmin(req, res, next));
+  router.post('/reservations/:id/payments/:payment/void', canVoid, (req, res) => res.json(R.voidPayment(db, req.params.id, req.params.payment, req.body || {}, req.user.id)));
 
   // Choferes: multas u otros cargos a cuenta del chofer, y lectura de km (cobra los km extra del período).
   const rentalOf = (id) => {
@@ -425,6 +426,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   });
   // Facturas del mes: los contratos con el auto devuelto ese mes, con su total final (cargos incluidos), lo cobrado y el saldo.
   router.get('/closed-contracts', (req, res) => {
+    if (getSettings(db).billing_admin === '1' && req.user.role !== 'admin') fail(403, 'La facturación la ve sólo el administrador');
     const month = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? req.query.month : nowLocal().slice(0, 7);
     const branch = Number(req.query.branch) || 0;
     const cents = (n) => Math.round(n * 100) / 100;
