@@ -780,7 +780,9 @@ on(/^\/panel$/, async (view) => {
   const hour = now.getHours();
   const hello = hour < 13 ? L('Buen día', 'Good morning') : hour < 20 ? L('Buenas tardes', 'Good afternoon') : L('Buenas noches', 'Good evening');
   const out = [...d.late_pickups, ...d.pickups_today];
-  const back = [...d.overdue, ...d.returns_today];
+  // Ajuste overdue_column: los que no devolvieron a tiempo van en su columna.
+  const apart = settingOn('overdue_column');
+  const back = apart ? d.returns_today.filter((r) => !d.overdue.some((x) => x.id === r.id)) : [...d.overdue, ...d.returns_today];
   const tomorrow = d.tomorrow || { pickups: 0, returns: 0 };
   view.innerHTML = `
     <div class="hoy-head">
@@ -807,9 +809,10 @@ on(/^\/panel$/, async (view) => {
         : ''
     }
     ${d.pending.length ? `<div class="hoy-col"><h2>Para confirmar <span class="count">${d.pending_confirmation}</span></h2><div class="hoy-pending">${d.pending.map(pend).join('')}</div></div>` : ''}
-    <div class="hoy-cols">
+    <div class="hoy-cols${apart ? ' three' : ''}">
       ${column('Salen hoy', 'M5 12h14M13 6l6 6-6 6', 'var(--primary)', out, 'out', 'Hoy no sale ningún auto.')}
       ${column('Vuelven hoy', 'M19 12H5M11 6l-6 6 6 6', '#c2410c', back, 'back', 'Hoy no vuelve ningún auto.')}
+      ${apart ? column('Morosos', 'M12 3.5l9.5 16.5h-19zM12 10v4.5M12 17.5h.01', '#b91c1c', d.overdue, 'late', 'Nadie está atrasado con la devolución.') : ''}
     </div>
     ${
       (d.open_contracts || []).length
@@ -1216,7 +1219,7 @@ const RES_FILTERS = [
 ];
 on(/^\/reservas$/, async (view) => {
   view.innerHTML = `
-    <div class="page-head"><h1>Reservas</h1></div>
+    <div class="page-head"><h1>Reservas</h1>${excelButton()}</div>
     <form class="toolbar" id="res-filter">
       <label>Buscar<input name="q" placeholder="Código, cliente, documento, placa…"/></label>
       <input type="hidden" name="status" value=""/>
@@ -1229,7 +1232,7 @@ on(/^\/reservas$/, async (view) => {
       </div></details>
     </form>
     <div class="table-wrap" id="res-table"></div>`;
-  const load = async () => {
+  const query = () => {
     const f = formData($('#res-filter'));
     const qs = new URLSearchParams();
     if (f.q) qs.set('q', f.q);
@@ -1239,7 +1242,10 @@ on(/^\/reservas$/, async (view) => {
     if (f.from) qs.set('from', f.from);
     if (f.to) qs.set('to', f.to);
     if (state.branch) qs.set('branch', state.branch);
-    const rows = await GET(`/reservations?${qs}`);
+    return qs;
+  };
+  const load = async () => {
+    const rows = await GET(`/reservations?${query()}`);
     $('#res-table').innerHTML = rows.length
       ? `<table><thead><tr><th>Código</th><th>Cliente</th><th>Retiro</th><th>Devolución</th><th>Cat.</th><th>Vehículo</th><th>Estado</th><th class="right">Total</th></tr></thead><tbody>
         ${rows
@@ -1257,6 +1263,15 @@ on(/^\/reservas$/, async (view) => {
           .join('')}</tbody></table>`
       : '<div class="card muted">No hay reservas con esos filtros.</div>';
   };
+  $('[data-excel]', view)?.addEventListener('click', async () => {
+    const rows = await run(() => GET(`/reservations?${query()}&limit=2000`));
+    if (rows.length === 2000) toast('Son muchas: se bajaron las 2000 más nuevas. Filtrá por fechas para las demás.', true);
+    downloadList(
+      'reservas-y-contratos',
+      ['Reserva', 'Contrato', 'Cliente', 'Teléfono', 'Retiro', 'Lugar de retiro', 'Devolución', 'Lugar de devolución', 'Días', 'Categoría', 'Placa', 'Estado', 'Total de la reserva'],
+      rows.map((r) => [r.code, r.contract_number, r.customer_name, plainPhone(r.customer_phone), fmtDT(r.pickup_at), r.pickup_branch_name, fmtDT(r.return_at), r.return_branch_name, r.days, r.category_name, r.vehicle_plate, STATUS_LABEL[r.status] || r.status, r.total]),
+    );
+  });
   $('#res-filter').addEventListener('submit', (e) => {
     e.preventDefault();
     run(load);
@@ -1285,6 +1300,20 @@ async function downloadCsv(path, filename) {
   if (!res.ok) throw new Error('No se pudo armar la planilla');
   downloadBlob(await res.blob(), filename);
 }
+/** Baja a Excel lo que está en la lista (ajuste excel_lists). Los números van con la coma o el punto de la compu. */
+function downloadList(name, headers, rows, when = ymd(new Date())) {
+  const comma = (1.1).toLocaleString().includes(',');
+  const cell = (v) => {
+    let s = v === null || v === undefined ? '' : typeof v === 'number' && comma ? String(v).replace('.', ',') : String(v);
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`; // un texto que empieza como fórmula no se ejecuta en Excel
+    return /["\r\n,;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const text = [headers, ...rows].map((r) => r.map(cell).join(comma ? ';' : ',')).join('\r\n');
+  downloadBlob(new Blob(['\ufeff', text, '\r\n'], { type: 'text/csv;charset=utf-8' }), `${name}-${when}.csv`);
+}
+const plainPhone = (p) => String(p || '').replace(/^\+/, ''); // sin el + adelante: Excel lo toma como una cuenta
+const excelButton = () => (settingOn('excel_lists') ? '<button class="btn" type="button" data-excel>Descargar Excel</button>' : '');
+
 on(/^\/alquileres$/, async (view) => {
   const rows = await GET(`/rentals/active${branchQS()}`);
   const branch = state.branch && state.branches.find((b) => String(b.id) === String(state.branch));
@@ -1470,7 +1499,7 @@ on(/^\/facturas$/, async (view) => {
     }
     const opts = (list, cur) => list.map(([v, t]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${t}</option>`).join('');
     view.innerHTML = `
-      <div class="page-head"><h1>Facturas del mes</h1></div>
+      <div class="page-head"><h1>Facturas del mes</h1>${f.rows.length ? excelButton() : ''}</div>
       <div class="toolbar"><label>Mes<input type="month" id="inv-month" value="${month}" max="${ymd(new Date()).slice(0, 7)}"/></label>${
         settingOn('invoice_filters')
           ? `<label>Estado<select id="inv-only">${opts([['', 'Todas'], ['cerrada', 'Cerradas'], ['pendiente', 'Pendientes de cierre']], only)}</select></label>
@@ -1493,6 +1522,14 @@ on(/^\/facturas$/, async (view) => {
           : `<div class="card muted">${only ? 'No hay facturas en ese estado en el mes.' : 'No hay autos devueltos en ese mes.'}</div>`
       }
       <p class="muted">Entra cada contrato en el mes en que se devolvió el auto. El total incluye los cargos de la devolución y los cargos sueltos.</p>`;
+    $('[data-excel]', view)?.addEventListener('click', () =>
+      downloadList(
+        'facturas',
+        ['Devolución', 'Factura', 'Reserva', 'Cliente', 'Placa', 'Estado', 'Total', 'Cobrado', 'Saldo'],
+        f.rows.map((x) => [fmtDT(x.in_at), x.number, x.code, x.customer_name, x.plate, x.closed_at ? 'Cerrada' : 'Pendiente de cierre', x.total, x.paid, x.pending]),
+        month,
+      ),
+    );
     $('#inv-month').addEventListener('change', (e) => {
       month = e.target.value || month;
       run(load);
@@ -1533,7 +1570,7 @@ on(/^\/caja$/, async (view) => {
             .join('')}</tbody></table></div>`
           : `<div class="card muted">No hay movimientos de caja ${oneDay ? 'ese día' : 'en esas fechas'}.</div>`
       }
-      <p class="muted">La garantía en efectivo suma a la caja y su devolución resta. La garantía con tarjeta no entra: es una preautorización. Los gastos no están en esta lista.</p>`;
+      <p class="muted">${settingOn('split_payments') ? 'Las garantías suman a la caja y su devolución resta. El check-in con tarjeta de crédito no entra: no es plata cobrada.' : 'La garantía en efectivo suma a la caja y su devolución resta. La garantía con tarjeta no entra: es una preautorización.'} Los gastos no están en esta lista.</p>`;
     // Al elegir otro "Desde" queda ese solo día, como siempre; "Hasta" lo estira.
     $('#cash-date').addEventListener('change', (e) => {
       const was = date;
@@ -2215,6 +2252,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
         <div class="sum"><span class="muted" id="qr-what">Elegí un auto</span><b id="qr-sum"></b></div>
         <button class="btn ok big" type="submit" data-send="1">${WA_ICON}Guardar y mandar por WhatsApp</button>
         <button class="btn link" type="submit">Guardar sin mandar</button>
+        ${settingOn('quote_pdf') ? '<button class="btn" type="button" id="qr-quote">Cotización en PDF</button>' : ''}
       </div>
     </form>`;
   const form = $('#qr', view);
@@ -2369,6 +2407,40 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       find.value = box.innerHTML = '';
     });
   }
+  $('#qr-quote', form)?.addEventListener('click', async () => {
+    const c = cars.find((x) => x.id === sel.vehicle);
+    showErr('car', c ? '' : 'Elegí un auto de la lista.');
+    if (!c) return $('[data-err="car"]', form).scrollIntoView({ block: 'center', behavior: 'smooth' });
+    await lookup();
+    const branch = sel.hotel ? (form.branch ? Number(form.branch.value) : branches[0] && branches[0].id) : Number(form.place.value);
+    const fee = sel.hotel && state.extras.find((x) => String(x.code).toUpperCase() === 'HOTEL' && x.active && x.price > 0);
+    const q = await run(() =>
+      POST('/quote', {
+        customer_id: known ? known.id : undefined,
+        category_id: c.category_id,
+        vehicle_id: byCat ? null : c.id,
+        pickup_branch_id: branch || null,
+        return_branch_id: branch || null,
+        pickup_at: localISO(from),
+        return_at: localISO(to),
+        extras: [...(form.insurance ? [{ extra_id: Number(form.insurance.value), quantity: 1 }] : []), ...pickedSurcharges(form), ...(fee ? [{ extra_id: fee.id, quantity: 1 }] : [])],
+        discount_amount: discount(),
+      }),
+    );
+    const total = agreed() !== null ? agreed() : q.total;
+    sendQuote({
+      customer_name: form.name.value.trim(),
+      customer_phone: form.phone.value.trim(),
+      customer_email: known ? known.email : '',
+      car: [c.brand, c.model].filter(Boolean).join(' ') || c.category_name,
+      place: form.place.selectedOptions[0].text,
+      pickup_at: localISO(from),
+      return_at: localISO(to),
+      days: q.days,
+      total,
+      pricing: agreed() !== null ? { ...q, source: 'acordado', calculated_total: q.total, total } : q,
+    });
+  });
   form.addEventListener('input', (e) => ['discount', 'agreed'].includes(e.target.name) && summary());
   form.addEventListener('change', (e) => {
     if (e.target.name === 'insurance' || e.target.dataset.rec) return summary();
@@ -2671,7 +2743,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         ${
           c.charges && c.charges.lines.length
             ? `<h3 style="margin-top:12px">Cargos adicionales</h3><table class="breakdown"><tbody>${c.charges.lines
-                .map((l) => `<tr><td>${esc(l.concept)}</td><td class="right">${money(l.amount)}</td></tr>`)
+                .map((l, i) => `<tr><td>${esc(l.concept)}</td><td class="right nowrap">${money(l.amount)}${settingOn('contract_fixes') && isAdmin() && !c.closed_at ? ` <button class="btn small no-print" type="button" data-fix-line="${i}">Editar</button> <button class="btn small danger no-print" type="button" data-drop-line="${i}">Quitar</button>` : ''}</td></tr>`)
                 .join('')}<tr class="total"><td>Total final</td><td class="right">${money(c.final_total)}</td></tr></tbody></table>`
             : ''
         }</div>`
@@ -2693,7 +2765,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       ${filesCardHtml(r)}
       </div>
       <div class="col">
-      <div class="card"><h2>Precio</h2>${r.pricing ? breakdownHtml(r.pricing) : money(r.total)}</div>
+      <div class="card"><h2>Precio</h2>${r.pricing ? breakdownHtml(r.pricing) : money(r.total)}${settingOn('contract_fixes') && r.status === 'en_curso' && !r.periods.length && !isContable() ? '<div class="actions no-print"><button class="btn small" type="button" data-act="rate">Corregir tarifa</button></div>' : ''}</div>
       <div class="card">
         <h2>Pagos</h2>
         <dl class="info">
@@ -2701,13 +2773,14 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           <dt>Pagado</dt><dd>${money(r.balance.paid)}</dd>
           <dt>Saldo</dt><dd><b class="${r.balance.pending > 0 ? 'error' : ''}">${money(r.balance.pending)}</b></dd>
           <dt>Garantía retenida</dt><dd>${money(r.balance.deposit_held)} <small class="muted">(sugerida ${money(r.deposit)})</small></dd>
+          ${r.balance.deposit_checkin > 0 ? `<dt>De eso, check-in</dt><dd>${money(r.balance.deposit_checkin)} <small class="muted">(tarjeta de crédito, no entra en la caja)</small></dd>` : ''}
         </dl>
         ${
           r.payments.length || (r.voided_payments || []).length
             ? `<div class="table-scroll"><table class="mini" style="margin-top:12px"><thead><tr><th>Fecha</th><th>Tipo</th><th>Medio</th><th class="right">Importe</th></tr></thead><tbody>${r.payments
                 .map(
                   (p) =>
-                    `<tr><td class="nowrap">${fmtDT(stampLocal(p.created_at)).slice(0, 5)} ${esc(stampLocal(p.created_at).slice(11, 16))}</td><td>${esc(PAYMENT_KINDS[p.kind] || p.kind)}</td><td>${esc(p.method || '')} ${p.reference ? `<small class="muted">${esc(p.reference)}</small>` : ''}${p.notes ? `<br><small class="muted">${esc(p.notes)}</small>` : ''}</td><td class="right">${money(p.amount)}${canVoid(p) ? ` <button class="btn small no-print" type="button" data-void="${p.id}">Anular</button>` : ''}</td></tr>`,
+                    `<tr><td class="nowrap">${fmtDT(stampLocal(p.created_at)).slice(0, 5)} ${esc(stampLocal(p.created_at).slice(11, 16))}</td><td>${esc(PAYMENT_KINDS[p.kind] || p.kind)}${p.checkin === 1 ? ' · check-in' : ''}</td><td>${esc(p.method || '')} ${p.reference ? `<small class="muted">${esc(p.reference)}</small>` : ''}${p.notes ? `<br><small class="muted">${esc(p.notes)}</small>` : ''}</td><td class="right">${money(p.amount)}${canVoid(p) ? ` <button class="btn small no-print" type="button" data-void="${p.id}">Anular</button>` : ''}</td></tr>`,
                 )
                 .join('')}${(r.voided_payments || [])
                 .map(
@@ -2717,7 +2790,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
                 .join('')}</tbody></table></div>`
             : ''
         }
-        <div class="actions no-print" style="margin-top:12px"><button class="btn" data-act="pay">+ Registrar pago / garantía</button>${payToolsOn() && r.balance.deposit_held > 0 ? '<button class="btn" data-act="depositCharge">Descontar de la garantía</button>' : ''}</div>
+        <div class="actions no-print" style="margin-top:12px"><button class="btn" data-act="pay">+ Registrar pago / garantía</button>${payToolsOn() && r.balance.deposit_held - r.balance.deposit_checkin > 0 ? '<button class="btn" data-act="depositCharge">Descontar de la garantía</button>' : ''}</div>
       </div>
       <div class="card"><h2>Historial</h2>
         <ol class="timeline">${r.log
@@ -2984,6 +3057,23 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           reload();
         },
       ),
+    rate: () =>
+      openModal(
+        `Corregir tarifa · ${r.code}`,
+        `<p class="muted" style="margin-top:0">Son ${plural(r.days, 'día', 'días')} y hoy el total es <b>${money(r.total)}</b>. Completá una de las dos. Con la tarifa por día, el total se calcula de nuevo con el seguro, los adicionales y el impuesto.</p>${formHtml(
+          [
+            { name: 'rate', label: 'Tarifa por día', type: 'number', attrs: 'min="0"' },
+            { name: 'total', label: 'O el precio final, con todo incluido', type: 'number', attrs: 'min="0"' },
+          ],
+          {},
+          'Corregir',
+        )}`,
+        async (d) => {
+          const x = await POST(`/reservations/${r.id}/rate`, d);
+          toast(`Tarifa corregida. Total: ${money(x.total)}`);
+          reload();
+        },
+      ),
     places: () =>
       openModal(
         `Cambiar lugares de ${r.code}`,
@@ -3073,7 +3163,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     depositCharge: () =>
       openModal(
         'Descontar de la garantía',
-        `<p class="muted" style="margin-top:0">Garantía retenida: <b>${money(r.balance.deposit_held)}</b>. Lo que descuentes baja la garantía que queda por devolver.</p>` +
+        `<p class="muted" style="margin-top:0">Garantía retenida: <b>${money(r.balance.deposit_held - r.balance.deposit_checkin)}</b>. Lo que descuentes baja la garantía que queda por devolver.</p>` +
           formHtml(
             [
               { name: 'concept', label: 'Concepto', type: 'select', required: true, options: ['Panapass', 'Golpes o daños', 'Gastos legales', 'Otro'].map((x) => [x, x]) },
@@ -3101,6 +3191,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       ),
     pay: () => {
       const offers = r.discount_offers || [];
+      const split = payToolsOn() && settingOn('split_payments') && !r.periods.length;
       openModal(
         'Registrar movimiento',
         formHtml(
@@ -3122,7 +3213,8 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
               when: () => offers.length > 0,
             },
             { name: 'amount', label: 'Importe', type: 'number', required: true },
-            { name: 'deposit_part', label: 'De ese importe, es garantía (si pagó alquiler y garantía juntos)', type: 'number', when: () => payToolsOn() },
+            { name: 'deposit_part', label: 'De ese importe, es garantía (si pagó alquiler y garantía juntos)', type: 'number', when: () => payToolsOn() && !split },
+            { name: 'checkin', label: 'Es un check-in con tarjeta de crédito (queda como garantía aparte y no entra en la caja)', type: 'checkbox', full: true, when: () => split },
             { name: 'reference', label: 'Referencia / comprobante' },
             { name: 'notes', label: 'Notas (por ejemplo: pagó $30.000 y $20.000 en una batería)', type: 'textarea', full: true },
           ],
@@ -3154,6 +3246,28 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         note.textContent = on ? `Con PayPal se suma ${pct}%: cobrale ${money(Number(form.amount.value) * (1 + pct / 100))}` : part ? `Paga una parte: el ${o.pct}% se descuenta sobre lo que paga (${money(Math.round(paid * o.pct) / 100)} de descuento).` : '';
       };
       form.addEventListener('input', show);
+      // Ajuste split_payments: cuánto va al alquiler y cuánto queda de garantía, antes de guardar (lo reparte el servidor).
+      if (split) {
+        const how = document.createElement('p');
+        how.className = 'full notice';
+        how.style.margin = '0';
+        how.setAttribute('role', 'status');
+        form.amount.closest('label').after(how);
+        const showSplit = () => {
+          const amount = Number(form.amount.value) || 0;
+          const rent = Math.min(amount, Math.max(0, r.balance.pending));
+          how.hidden = !amount || form.kind.value !== 'pago';
+          how.textContent = form.checkin.checked ? `Check-in: ${money(amount)} de garantía, sin cobrar el alquiler` : `Se reparte solo: alquiler ${money(rent)}, garantía ${money(amount - rent)}`;
+        };
+        form.addEventListener('input', showSplit);
+        form.addEventListener('change', (e) => {
+          if (e.target.name === 'checkin' && e.target.checked && [...form.method.options].some((o) => o.value === 'tarjeta')) form.method.value = 'tarjeta';
+          // Al devolver, lo retenido puede ser sólo el check-in: ya viene marcado.
+          if (e.target.name === 'kind') form.checkin.checked = e.target.value === 'devolucion_garantia' && r.balance.deposit_checkin > 0 && r.balance.deposit_checkin >= r.balance.deposit_held;
+          showSplit();
+        });
+        showSplit();
+      }
       // Descuento por forma de pago: en efectivo ya viene puesto el del día; al elegir otro, el importe cambia solo.
       if (form.discount) {
         form.discount.options[0].text = 'Sin descuento';
@@ -3565,6 +3679,25 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       });
     }),
   );
+  // Ajuste contract_fixes: los cargos de la devolución, hasta que se cierra el contrato.
+  const saveLine = (i, amount) => PUT(`/reservations/${r.id}/return-charges/${i}`, { concept: c.charges.lines[i].concept, amount });
+  $$('[data-fix-line]', view).forEach((b) =>
+    b.addEventListener('click', () => {
+      const i = Number(b.dataset.fixLine);
+      openModal(`Corregir cargo · ${c.charges.lines[i].concept}`, formHtml([{ name: 'amount', label: 'Importe', type: 'number', required: true }], c.charges.lines[i]), async (d) => {
+        await saveLine(i, d.amount);
+        toast('Cargo corregido');
+        reload();
+      });
+    }),
+  );
+  $$('[data-drop-line]', view).forEach((b) =>
+    b.addEventListener('click', async () => {
+      const i = Number(b.dataset.dropLine);
+      if (!(await confirmModal({ title: 'Quitar cargo', text: `${c.charges.lines[i].concept}: se saca de lo que debe el cliente.`, ok: 'Quitar', danger: true }))) return;
+      run(() => saveLine(i, 0), 'Cargo quitado').then(reload);
+    }),
+  );
   $$('[data-del-charge]', view).forEach((b) =>
     b.addEventListener('click', async () => {
       if (!(await confirmModal({ title: 'Borrar cargo', text: 'Se saca de lo que debe el chofer.', ok: 'Borrar', danger: true }))) return;
@@ -3628,32 +3761,98 @@ function refundPolicyText(s = state.settings) {
   return `Si se cancela con ${full} h o más de anticipación al retiro, se devuelve el 100 % de lo pagado${middle}; con menos de ${partial} h o si el cliente no se presenta, no hay devolución.${s.refund_terms ? ` ${s.refund_terms}` : ''}`;
 }
 
+/** El detalle del precio, renglón por renglón: lo usan el voucher y la cotización. */
+const priceRows = (r, days) => {
+  const q = r.pricing || {};
+  return (
+    agreedRows(r, ' ') ||
+    [
+      q.base !== undefined ? [`Tarifa ${days}${q.per_day ? ` × ${money(q.per_day)}` : ''}`, money(q.base)] : null,
+      q.season_extra ? ['Recargo de temporada', money(q.season_extra)] : null,
+      q.promo_discount ? [`Promoción: ${q.promo.name}`, '−' + money(q.promo_discount)] : null,
+      q.dynamic_extra ? [`Recargo por alta demanda ${q.dynamic_pct}%`, money(q.dynamic_extra)] : null,
+      ...(q.extras || []).map((x) => [`${x.name}${x.quantity > 1 ? ` ×${x.quantity}` : ''}`, money(x.amount)]),
+      q.one_way_fee ? ['Devolución en otro lugar', money(q.one_way_fee)] : null,
+      q.young_driver_fee ? [`Conductor menor de ${q.young_driver_age} años`, money(q.young_driver_fee)] : null,
+      q.after_hours_fee ? ['Fuera de hora', money(q.after_hours_fee)] : null,
+      q.no_deposit_fee ? ['Sin depósito', money(q.no_deposit_fee)] : null,
+      ...(q.branch_fees || []).map((b) => [`Recargo ${b.name}`, money(b.amount)]),
+      q.extra_hours_fee ? [`Horas adicionales (${q.extra_hours})`, money(q.extra_hours_fee)] : null,
+      q.discount ? [`Descuento${q.discount_pct ? ` ${q.discount_pct} %` : ''}`, `−${money(q.discount)}`] : null,
+      ...taxRows(q, ' '),
+    ].filter(Boolean)
+  );
+};
+
+/** Cotización en PDF (ajuste quote_pdf): no guarda la reserva ni aparta el auto. */
+function sendQuote(r) {
+  if (!window.jspdf) return toast('No se pudo cargar el generador de PDF. Recargá la página e intentá de nuevo.', true);
+  const { jsPDF } = window.jspdf;
+  const doc = localizePdf(new jsPDF({ unit: 'mm', format: 'a4' }));
+  const table = (opts) => (typeof window.autoTable === 'function' ? window.autoTable(doc, localizeTable(opts)) : doc.autoTable(localizeTable(opts)));
+  const M = 15;
+  const days = plural(r.days, 'día', 'días');
+  const logo = /^data:image\/(png|jpeg)/.test(state.settings.company_logo || '') ? state.settings.company_logo : null;
+  if (logo) {
+    const p = doc.getImageProperties(logo);
+    const lh = Math.min(16, (p.height / p.width) * 45);
+    doc.addImage(logo, p.fileType, M, 9, (p.width / p.height) * lh, lh);
+  } else doc.setFont('helvetica', 'bold').setFontSize(16).text(state.settings.company_name || '', M, 20);
+  doc.setFont('helvetica', 'bold').setFontSize(12).text('COTIZACIÓN', 210 - M, 19, { align: 'right' });
+  doc.setFont('helvetica', 'normal').setFontSize(10).text(fmtD(ymd(new Date())), 210 - M, 25, { align: 'right' });
+  const base = { theme: 'grid', margin: { left: M, right: M }, styles: { fontSize: 10, cellPadding: 2, lineColor: [200, 200, 200], lineWidth: 0.2, textColor: [17, 17, 17] }, headStyles: { fillColor: [31, 41, 55], textColor: 255 } };
+  table({
+    ...base,
+    startY: 34,
+    columnStyles: { 0: { cellWidth: 45 } },
+    head: [['Alquiler', '']],
+    body: [...(r.customer_name ? [['Cliente', r.customer_name]] : []), ['Vehículo', `${r.car} o similar`], ['Retiro', `${fmtDT(r.pickup_at)} · ${r.place}`], ['Devolución', `${fmtDT(r.return_at)} (${days})`]],
+  });
+  table({
+    ...base,
+    startY: doc.lastAutoTable.finalY + 6,
+    columnStyles: { 1: { halign: 'right', cellWidth: 45 } },
+    head: [['Precio', '']],
+    body: [...priceRows(r, days), [{ content: 'Total', styles: { fontStyle: 'bold' } }, { content: money(r.total), styles: { fontStyle: 'bold' } }], ['Garantía (se devuelve)', money(r.pricing.deposit)]],
+  });
+  doc.setFontSize(9).setTextColor(90).text('Cotización sin reserva: el precio y el auto quedan sujetos a disponibilidad.', M, doc.lastAutoTable.finalY + 8);
+  doc.text([state.settings.company_name, state.settings.company_phone, state.settings.company_email].filter(Boolean).join(' · '), M, 288);
+  const file = new File([doc.output('blob')], `cotizacion-${ymd(new Date())}.pdf`, { type: 'application/pdf' });
+  const text = [
+    `${L('Hola', 'Hi')}${r.customer_name ? ` ${r.customer_name.split(' ')[0]}` : ''}! ${L('Te paso la cotización de', 'Here is your quote from')} ${state.settings.company_name}:`,
+    `${r.car} ${L('o similar', 'or similar')}, ${days}`,
+    `${L('Retiro', 'Pick-up')}: ${fmtDT(r.pickup_at)}, ${r.place}`,
+    `${L('Devolución', 'Return')}: ${fmtDT(r.return_at)}`,
+    `Total: ${money(r.total)}. ${L('Garantía', 'Deposit')}: ${money(r.pricing.deposit)}`,
+  ].join('\n');
+  const phone = r.customer_phone.replace(/\D/g, '');
+  const canShare = navigator.canShare && navigator.canShare({ files: [file] });
+  openModal(
+    'Cotización en PDF',
+    `<p class="muted" style="margin-top:0">No guarda la reserva ni aparta el auto. Total: <b>${money(r.total)}</b>.</p>
+     <div class="stack" style="gap:10px">
+       ${canShare ? '<button class="btn primary" type="button" id="q-share">Compartir el PDF (WhatsApp, email…)</button>' : ''}
+       <button class="btn ${canShare ? '' : 'primary'}" type="button" id="q-pdf">Descargar el PDF</button>
+       <a class="btn" href="https://wa.me/${phone}?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">WhatsApp${phone ? ` a ${esc(r.customer_phone)}` : ' (elegís el contacto)'}</a>
+       <a class="btn" href="mailto:${encodeURIComponent(r.customer_email || '')}?subject=${encodeURIComponent(`${L('Cotización', 'Quote')} · ${state.settings.company_name}`)}&body=${encodeURIComponent(text)}">Email${r.customer_email ? ` a ${esc(r.customer_email)}` : ''}</a>
+     </div>
+     <p class="muted" style="margin-top:8px">Por WhatsApp o email desde la computadora va el mensaje con los datos: para mandar también el PDF, descargalo y adjuntalo.</p>`,
+  );
+  $('#q-pdf').addEventListener('click', () => downloadBlob(file, file.name));
+  $('#q-share')?.addEventListener('click', () => navigator.share({ files: [file], title: L('Cotización', 'Quote'), text }).catch(() => {}));
+}
+
 /** Datos del voucher en texto plano, por secciones: los usan el PDF (contract-pdf.js) y el email. */
 function voucherLines(r) {
   const s = state.settings;
   const d = (v) => (v ? `${String(v).slice(8, 10)}/${String(v).slice(5, 7)}/${String(v).slice(0, 4)}` : '');
   const dt = (v) => (v ? `${d(v)} ${String(v).slice(11, 16)}` : '');
-  const q = r.pricing || {};
   const days = `${r.days} día${r.days === 1 ? '' : 's'}`;
   const vehicle = `Categoría ${r.category_code} · ${r.category_name}${
     r.vehicle_plate ? ` · ${r.vehicle_brand || ''} ${r.vehicle_model || ''} placa ${r.vehicle_plate}`.replace(/\s+/g, ' ') : ' (el auto se asigna al retirar)'
   }`;
   const price = [
-    ...(agreedRows(r, ' ') || [
-    q.base !== undefined ? [`Tarifa ${days}${q.per_day ? ` × ${money(q.per_day)}` : ''}`, money(q.base)] : null,
-    q.season_extra ? ['Recargo de temporada', money(q.season_extra)] : null,
-    q.promo_discount ? [`Promoción: ${q.promo.name}`, '−' + money(q.promo_discount)] : null,
-    q.dynamic_extra ? [`Recargo por alta demanda ${q.dynamic_pct}%`, money(q.dynamic_extra)] : null,
-    ...(q.extras || []).map((x) => [`${x.name}${x.quantity > 1 ? ` ×${x.quantity}` : ''}`, money(x.amount)]),
-    q.one_way_fee ? ['Devolución en otro lugar', money(q.one_way_fee)] : null,
-    q.young_driver_fee ? [`Conductor menor de ${q.young_driver_age} años`, money(q.young_driver_fee)] : null,
-    q.after_hours_fee ? ['Fuera de hora', money(q.after_hours_fee)] : null,
-    q.no_deposit_fee ? ['Sin depósito', money(q.no_deposit_fee)] : null,
-    ...(q.branch_fees || []).map((b) => [`Recargo ${b.name}`, money(b.amount)]),
-    q.extra_hours_fee ? [`Horas adicionales (${q.extra_hours})`, money(q.extra_hours_fee)] : null,
-    q.discount ? [`Descuento${q.discount_pct ? ` ${q.discount_pct} %` : ''}`, `−${money(q.discount)}`] : null,
-    ...taxRows(q, ' '),
-    ]),
+    ...priceRows(r, days),
     ['Total', money(r.balance.due)],
     ['Pagado', money(r.balance.paid)],
     ['Saldo a pagar', money(r.balance.pending)],
@@ -3847,6 +4046,7 @@ const LOG_LABEL = {
   cargo: 'Multa o cargo',
   cargo_borrado: 'Cargo borrado',
   cargo_editado: 'Cargo corregido',
+  tarifa_corregida: 'Tarifa corregida',
   recibido_sin_inspeccion: 'Auto recibido, falta la inspección',
   garantia_descontada: 'Descuento de la garantía',
   pago_anulado: 'Movimiento anulado',
@@ -4357,7 +4557,7 @@ function rentalCardHtml(r) {
             .map(
               (x) =>
                 `<tr><td>${fmtD(x.date)} · ${esc([kindLabel[x.kind] ?? x.kind, x.description].filter(Boolean).join(' '))}${x.reference ? ` <small class="muted">${esc(x.reference)}</small>` : ''}</td>
-                <td class="right nowrap">${money(x.amount)}${isAdmin() && x.kind !== 'descuento' && settingOn('driver_charges') && !(r.contract && r.contract.closed_at) ? ` <button class="btn small no-print" type="button" data-edit-charge="${x.id}">Corregir</button>` : ''}${isAdmin() ? ` <button class="btn small danger no-print" type="button" data-del-charge="${x.id}" aria-label="Borrar cargo">×</button>` : ''}</td></tr>`,
+                <td class="right nowrap">${money(x.amount)}${isAdmin() && x.kind !== 'descuento' && (settingOn('driver_charges') || settingOn('contract_fixes')) && !(r.contract && r.contract.closed_at) ? ` <button class="btn small no-print" type="button" data-edit-charge="${x.id}">Corregir</button>` : ''}${isAdmin() ? ` <button class="btn small danger no-print" type="button" data-del-charge="${x.id}" aria-label="Borrar cargo">×</button>` : ''}</td></tr>`,
             )
             .join('')}</tbody></table>`
         : '<p class="muted">Sin multas ni cargos.</p>'
@@ -5196,12 +5396,12 @@ const VEHICLE_FIELDS = [
 /** Pantalla de listado + alta/edición/baja genérica. */
 // rowFilter: qué filas mostrar (p. ej. solo los seguros); defaults: valores que se agregan al crear.
 // summary(rows): una línea arriba de la tabla (p. ej. el total de los gastos que se ven).
-function crudPage({ title, endpoint, fields, columns, searchable, after, before, head, extraActions, onEdit, confirmEdit, canWrite = () => true, canDelete, nav, rowFilter, defaults, summary, limit, searchHint }) {
+function crudPage({ title, endpoint, fields, columns, searchable, after, before, head, extraActions, onEdit, confirmEdit, canWrite = () => true, canDelete, nav, rowFilter, defaults, summary, limit, searchHint, excel }) {
   const mayDelete = () => (canDelete ? canDelete() : canWrite());
   return async (view) => {
     if (before) await before();
     view.innerHTML = `<div class="page-head"><h1>${esc(title)}</h1>${canWrite() ? '<button class="btn primary" data-new>+ Agregar</button>' : ''}</div>
-      ${searchable ? `<div class="toolbar"><input id="crud-q" type="search" placeholder="${esc(searchHint || 'Buscar…')}"/></div>` : ''}
+      ${searchable ? `<div class="toolbar"><input id="crud-q" type="search" placeholder="${esc(searchHint || 'Buscar…')}"/>${excel ? excelButton() : ''}</div>` : ''}
       ${summary ? '<div id="crud-summary"></div>' : ''}<div class="table-wrap" id="crud-table"></div>`;
     if (head) head($('.page-head', view));
     const load = async () => {
@@ -5254,6 +5454,12 @@ function crudPage({ title, endpoint, fields, columns, searchable, after, before,
           load();
         }),
       );
+    if (excel)
+      $('[data-excel]', view)?.addEventListener('click', async () => {
+        const q = $('#crud-q').value.trim();
+        const rows = await run(() => GET(`/${endpoint}${q ? `?q=${encodeURIComponent(q)}` : ''}`)); // todos, no sólo los primeros que se ven
+        downloadList(excel.name, excel.headers, rows.map(excel.row));
+      });
     if (searchable) {
       let t;
       $('#crud-q').addEventListener('input', () => {
@@ -5320,7 +5526,7 @@ on(
     let filter = FLEET_FILTERS.some(([k]) => k === estado) ? estado : '';
     view.innerHTML = `<div class="page-head"><h1>Autos</h1><div class="chips" style="margin:0 0 0 auto" role="group" aria-label="Ver como"><button type="button" class="chip" data-look="cards">Tarjetas</button><button type="button" class="chip" data-look="list">Lista</button></div><button class="btn primary" data-new>${ICON.plus}Agregar auto</button></div>
       <div class="fleet-bar"><input id="fleet-q" type="search" placeholder="Buscar por placa, marca o modelo" aria-label="Buscar auto"/>
-        <div class="chips" id="fleet-chips" role="group" aria-label="Estado"></div></div>
+        <div class="chips" id="fleet-chips" role="group" aria-label="Estado"></div>${excelButton()}</div>
       <div id="fleet"></div>`;
     // Seguro e inspección técnica: rojo si venció, ámbar si vence en 30 días.
     const doc = (label, d) => `<div><dt>${label}</dt><dd class="doc-${d ? dueTone(d) : 'wait'}">${d ? fmtD(d) : '—'}</dd></div>`;
@@ -5388,6 +5594,13 @@ on(
       rows = await GET(`/vehicles${q ? `?q=${encodeURIComponent(q)}${branchQS('&')}` : branchQS()}`);
       paint();
     };
+    $('[data-excel]', view)?.addEventListener('click', () =>
+      downloadList(
+        'autos',
+        ['Placa', 'Marca', 'Modelo', 'Año', 'Color', 'Categoría', 'Sucursal', 'Estado', 'Km', 'Vence el seguro', `Vence ${inspectionWord()}`],
+        (filter ? rows.filter((v) => v.status === filter) : rows).map((v) => [v.plate, v.brand, v.model, v.year, v.color, v.category_name, v.branch_name, STATUS_LABEL[v.status] || v.status, v.km, fmtD(v.insurance_expiry), fmtD(v.vtv_expiry)]),
+      ),
+    );
     $('.page-head', view).addEventListener('click', (e) => {
       const b = e.target.closest('[data-look]');
       if (!b) return;
@@ -5585,6 +5798,11 @@ on(
       confirmModal({ title: 'Cambiar datos del cliente', text: `Vas a cambiar el nombre, el documento o la fecha de nacimiento de ${row.full_name}. Queda así en todas sus reservas.`, ok: 'Cambiar' }),
     searchable: true,
     searchHint: 'Buscar por nombre, documento o teléfono',
+    excel: {
+      name: 'clientes',
+      headers: ['Nombre', 'Tipo de documento', 'Documento', 'Teléfono', 'Email', 'Dirección', 'Nacimiento', 'Licencia', 'Vencimiento de la licencia'],
+      row: (c) => [c.full_name, docTypeOf(c.doc_type), c.doc_number, plainPhone(c.phone), c.email, c.address, fmtD(c.birth_date), c.license_number, fmtD(c.license_expiry)],
+    },
     limit: 100,
     canWrite: () => true,
     canDelete: () => isAdmin(),
@@ -5602,7 +5820,8 @@ on(
       if (b)
         b.addEventListener('click', async () => {
           const rows = await GET(`/reservations?customer_id=${r.id}&limit=50`);
-          openModal(`Reservas de ${r.full_name}`, historyTable(rows));
+          const all = settingOn('customer_total') ? await GET(`/customers/${r.id}/total`) : null;
+          openModal(`Reservas de ${r.full_name}`, `${all ? `<div class="notice">Total generado: <b>${money(all.total)}</b> en ${plural(all.rentals, 'alquiler', 'alquileres')}</div>` : ''}${historyTable(rows)}`);
         });
       tr.querySelector('[data-docs]')?.addEventListener('click', () => openDocuments(r.id, r.full_name));
       tr.querySelector('[data-block]')?.addEventListener('click', () =>
@@ -6309,6 +6528,12 @@ on(/^\/config$/, async (view) => {
       { name: 'staff_void', label: 'Anular movimientos del día: también los operadores, no sólo el administrador (se pide el motivo y queda quién lo anuló)', type: 'checkbox', full: true, when: () => proOn() && payToolsOn() && !choferesMode() },
       { name: 'billing_admin', label: 'Facturas del mes: la ve sólo el administrador', type: 'checkbox', full: true, when: () => proOn() && invoiceNaming() && !choferesMode() },
       { name: 'return_now', label: 'Devolución con la fecha del momento: al recibir el auto la fecha y la hora no se pueden cambiar', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+{ name: 'split_payments', label: 'Un cobro cubre primero el alquiler y lo que sobra queda de garantía. El check-in con tarjeta de crédito se marca aparte y no entra en la caja; las demás garantías sí', type: 'checkbox', full: true, when: () => proOn() && payToolsOn() && !choferesMode() },
+      { name: 'contract_fixes', label: 'Contrato abierto: botón para corregir la tarifa, y el administrador corrige o quita los cargos hasta el cierre', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'overdue_column', label: 'Hoy: columna "Morosos" con los que no devolvieron el auto a tiempo', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'customer_total', label: 'Historial del cliente: total de todo lo que generó', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'quote_pdf', label: '"Nueva reserva": botón para mandar una cotización en PDF sin guardar la reserva', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'excel_lists', label: 'Botón "Descargar Excel" en Clientes, Autos, Reservas y Facturas del mes', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'reserve_by_category', label: 'En "Nueva reserva" se elige la categoría y no la patente (el auto se asigna después, al entregar)', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'public_branding', label: 'Logo de la agencia y "N.º de reserva" en las páginas que ve el cliente (contrato para firmar y tarjeta) y en la pantalla de la reserva, y logo en el cierre de caja', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'hide_deductible', label: 'No mostrar la franquicia del seguro: la cobertura figura sólo con su nombre en la reserva, los mensajes al cliente y el contrato', type: 'checkbox', full: true, when: () => !choferesMode() },

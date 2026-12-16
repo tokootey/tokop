@@ -9,7 +9,7 @@ const utc = (d) => d.toISOString().slice(0, 19).replace('T', ' ');
 
 /**
  * Caja de un día (o de un rango de fechas, con cashRows): los movimientos de plata de esa fecha (hora de la agencia), de una sucursal o de todas.
- * La garantía solo cuenta en efectivo: con tarjeta es una preautorización y no entra plata.
+ * La garantía solo cuenta en efectivo: con tarjeta es una preautorización y no entra plata. Con el ajuste split_payments cuentan todas, salvo el check-in con tarjeta de crédito (payments.checkin).
  * No entran los pagos con un repuesto ni los que se trajeron del sistema anterior.
  * La sucursal es donde se cobró; en los movimientos viejos, la de retiro de la reserva.
  */
@@ -25,7 +25,7 @@ function cashRows(db, from, to, branch) {
        LEFT JOIN vehicles v ON v.id = r.vehicle_id
        LEFT JOIN branches b ON b.id = COALESCE(p.branch_id, r.pickup_branch_id)
        WHERE p.created_at >= ? AND p.created_at < ? AND COALESCE(p.method, 'efectivo') NOT IN ('repuesto', 'importado', 'garantía')
-         AND (p.kind IN ('pago', 'devolucion', 'recargo') OR COALESCE(p.method, 'efectivo') = 'efectivo')
+         AND p.checkin IS NOT 1 AND (p.kind IN ('pago', 'devolucion', 'recargo') OR COALESCE(p.method, 'efectivo') = 'efectivo' OR p.checkin = 0)
          ${branch ? `AND COALESCE(p.branch_id, r.pickup_branch_id) = ${Number(branch)}` : ''}
        ORDER BY p.created_at, p.id`,
     )

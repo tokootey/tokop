@@ -109,7 +109,8 @@ function afterHoursFee(settings, input) {
  * Calcula la cotización de un alquiler.
  * @returns desglose con base, temporada, adicionales, recargo one-way, descuento, impuestos y total.
  */
-function computeQuote(db, input) {
+/** `rate`: tarifa por día corregida a mano (R.correctRate): vale para todos los días, sin temporadas, feriados, promociones ni demanda. */
+function computeQuote(db, input, { rate } = {}) {
   const settings = getSettings(db);
   const category = db.prepare('SELECT * FROM categories WHERE id = ?').get(input.category_id);
   if (!category) fail(400, 'Categoría inexistente');
@@ -135,11 +136,12 @@ function computeQuote(db, input) {
     else if (days === 1 && category.rate_1 > 0) perDay = category.rate_1;
     // Conductor joven: si la categoría tiene su tarifa, van todos los días con esa.
     if (category.young_rate > 0 && driverIsYoung(db, settings, input)) perDay = category.young_rate;
+    if (rate) perDay = rate;
   }
   // Feriados (lo prende la agencia): sólo esos días van con la tarifa de feriado.
-  const holidays = !choferes && settings.holiday_rates_on === '1' && category.holiday_rate > 0 ? holidayTest(settings.holidays) : () => false;
+  const holidays = !rate && !choferes && settings.holiday_rates_on === '1' && category.holiday_rate > 0 ? holidayTest(settings.holidays) : () => false;
 
-  const seasons = db.prepare('SELECT * FROM seasons').all();
+  const seasons = rate ? [] : db.prepare('SELECT * FROM seasons').all();
   let base = 0;
   let seasonExtra = 0;
   const start = parseLocal(input.pickup_at);
@@ -157,7 +159,7 @@ function computeQuote(db, input) {
       perDay = base / periods;
     }
   }
-  const promos = choferes ? [] : db.prepare('SELECT * FROM promotions WHERE active = 1 AND category_id = ? AND min_days <= ? ORDER BY promo_rate').all(category.id, days);
+  const promos = choferes || rate ? [] : db.prepare('SELECT * FROM promotions WHERE active = 1 AND category_id = ? AND min_days <= ? ORDER BY promo_rate').all(category.id, days);
   let promo = null;
   let promoDays = 0;
   let promoBase = 0;
@@ -203,7 +205,7 @@ function computeQuote(db, input) {
       : 0;
 
   // Una reserva ya hecha conserva su recargo mientras no cambie de fechas o categoría (dynamic_pct viene de updateReservation).
-  const demandPct = input.dynamic_pct !== undefined ? Number(input.dynamic_pct) || 0 : dynamicPct(db, settings, input);
+  const demandPct = rate ? 0 : input.dynamic_pct !== undefined ? Number(input.dynamic_pct) || 0 : dynamicPct(db, settings, input);
   const demandExtra = ((base - promoBase + seasonExtra) * demandPct) / 100;
 
   const young = youngDriverFee(db, settings, input);
@@ -236,6 +238,7 @@ function computeQuote(db, input) {
     category: { id: category.id, code: category.code, name: category.name },
     days,
     per_day: round2(perDay),
+    ...(rate ? { corrected_rate: rate } : {}),
     base: round2(base),
     ...(holidayDates.length ? { holiday: { dates: holidayDates, rate: category.holiday_rate, amount: round2(holidayDates.length * category.holiday_rate) } } : {}),
     season_extra: round2(seasonExtra),

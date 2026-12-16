@@ -645,6 +645,12 @@ const DEFAULT_SETTINGS = {
   staff_void: '0', // '1': con payment_tools, el operador también anula movimientos del día (con motivo, y queda quién fue)
   billing_admin: '0', // '1': Facturas del mes la ve sólo el administrador
   return_now: '0', // '1': la fecha de devolución es la del momento en que se recibe el auto: no se elige
+  split_payments: '0', // '1': con payment_tools, un cobro cubre primero el alquiler y lo que sobra queda de garantía; el check-in con tarjeta de crédito va aparte y no entra en la caja
+  contract_fixes: '0', // '1': con el contrato abierto se corrige la tarifa, y los cargos de la devolución hasta el cierre
+  overdue_column: '0', // '1': Hoy muestra aparte a los que no devolvieron el auto a tiempo
+  customer_total: '0', // '1': el historial del cliente muestra el total de todo lo que generó
+  quote_pdf: '0', // '1': "Nueva reserva" arma una cotización en PDF sin guardar la reserva
+  excel_lists: '0', // '1': botón para bajar a Excel los listados (clientes, autos, reservas y contratos, facturas)
   customer_search: '0', // '1': en la reserva nueva (rápida) se busca al cliente ya cargado por nombre o documento
   inspection_videos: '0', // '1': en las fotos de la entrega y la devolución también se suben videos cortos (files.js: tope por video y por reserva)
   date_typing: '0', // '1': en los formularios la fecha se puede escribir a mano (DD/MM/AAAA), además del calendario
@@ -808,6 +814,8 @@ function migrate(db) {
   if (!has('payments', 'notes')) db.exec('ALTER TABLE payments ADD COLUMN notes TEXT');
   // Sucursal donde se cobró (caja diaria). En los pagos viejos queda vacía: cuenta la sucursal de retiro.
   if (!has('payments', 'branch_id')) db.exec('ALTER TABLE payments ADD COLUMN branch_id INTEGER');
+  // Garantías con el ajuste split_payments: 1 = check-in con tarjeta de crédito (no es plata cobrada), 0 = plata recibida. Vacío en las de antes: su caja no cambia.
+  if (!has('payments', 'checkin')) db.exec('ALTER TABLE payments ADD COLUMN checkin INTEGER');
   // Sucursal de cada usuario: lo que cobra entra en la caja de esa sucursal (funciones en prueba).
   if (!has('users', 'branch_id')) db.exec('ALTER TABLE users ADD COLUMN branch_id INTEGER');
   // Traslados de autos entre sucursales, para el historial del auto.

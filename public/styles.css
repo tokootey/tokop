@@ -403,7 +403,9 @@ pre.snippet { color: var(--text); background: var(--soft); border: 1px solid var
 .hoy-counts b { font-size: 26px; line-height: 1.2; }
 .hoy-counts span { font-size: 13px; color: var(--muted); }
 .hoy-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
-@media (max-width: 900px) { .hoy-cols { grid-template-columns: minmax(0, 1fr); } }
+.hoy-cols.three { grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); }
+.hoy-cols.three .trip-top, .hoy-cols.three .trip-actions { flex-wrap: wrap; }
+@media (max-width: 900px) { .hoy-cols, .hoy-cols.three { grid-template-columns: minmax(0, 1fr); } }
 .hoy-col h2 { display: flex; align-items: center; gap: 8px; font-size: 17px; }
 .hoy-col h2 svg { width: 20px; height: 20px; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .trip { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 12px; margin-bottom: 10px; }
