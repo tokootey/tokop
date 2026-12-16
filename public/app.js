@@ -4254,6 +4254,63 @@ async function openDocuments(customerId, name) {
   );
 }
 
+/** Papeles de un auto (póliza, cédula, inspección…): una lista; subir otro se suma a los que ya están. */
+async function openVehiclePapers(v) {
+  const papers = await run(() => GET(`/vehicles/${v.id}/documents`));
+  const edits = !isContable(); // contabilidad sólo mira
+  openModal(
+    `Papeles · ${v.plate}`,
+    `<p class="muted">Póliza del seguro, cédula, inspección técnica o lo que necesites tener a mano. PDF o foto.</p>
+    ${
+      papers.length
+        ? `<div class="table-wrap"><table class="mini"><tbody>${papers
+            .map(
+              (f) => `<tr data-id="${f.id}"><td style="overflow-wrap:anywhere"><b>${esc(f.name)}</b><br><small class="muted">Subido el ${fmtD(f.created_at)}</small></td>
+              <td class="right nowrap"><button type="button" class="btn small" data-open>Ver</button> <button type="button" class="btn small" data-down>Descargar</button>${edits ? ' <button type="button" class="btn small danger" data-del>Borrar</button>' : ''}</td></tr>`,
+            )
+            .join('')}</tbody></table></div>`
+        : '<p>Todavía no hay papeles de este auto.</p>'
+    }
+    ${edits ? '<div class="actions" style="margin-top:12px"><label class="btn primary">+ Subir papel<input type="file" accept="image/*,application/pdf" multiple hidden data-up></label></div>' : ''}`,
+  );
+  const box = $('#modal-body');
+  const paper = (b) => papers.find((f) => f.id === Number(b.closest('tr').dataset.id));
+  const blobOf = (f) => run(() => fetch(`/api/vehicle-documents/${f.id}`, { credentials: 'same-origin' }).then((r) => (r.ok ? r.blob() : Promise.reject(new Error('No se pudo abrir el archivo')))));
+  $$('[data-open]', box).forEach((b) => b.addEventListener('click', async () => window.open(URL.createObjectURL(await blobOf(paper(b))), '_blank', 'noopener')));
+  $$('[data-down]', box).forEach((b) => b.addEventListener('click', async () => downloadBlob(await blobOf(paper(b)), paper(b).name)));
+  $$('[data-del]', box).forEach((b) =>
+    b.addEventListener('click', async () => {
+      const f = paper(b);
+      if (!(await confirmModal({ title: 'Borrar papel', text: `${f.name} se borra de este auto.`, ok: 'Borrar', danger: true }))) return;
+      await run(() => DEL(`/vehicle-documents/${f.id}`), 'Borrado');
+      openVehiclePapers(v);
+    }),
+  );
+  if (!edits) return;
+  $('[data-up]', box).addEventListener('change', async (e) => {
+    const files = [...e.target.files];
+    e.target.disabled = true;
+    try {
+      for (const f of files) {
+        toast('Subiendo…');
+        const blob = await shrinkImage(f);
+        const name = blob === f ? f.name : `${f.name.replace(/\.[^.]+$/, '')}.jpg`;
+        const res = await fetch(`/api/vehicles/${v.id}/documents?name=${encodeURIComponent(name)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': blob.type || 'application/octet-stream' },
+          credentials: 'same-origin',
+          body: blob,
+        });
+        if (!res.ok) throw new Error(`${f.name}: ${(await res.json().catch(() => ({}))).error || 'No se pudo subir'}`);
+      }
+      toast('Guardado');
+    } catch (err) {
+      toast(err.message, true);
+    }
+    openVehiclePapers(v); // si alguno falló, los anteriores ya quedaron
+  });
+}
+
 const FUEL_OPTS = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n === 8 ? '8/8 (lleno)' : n === 0 ? '0/8 (vacío)' : `${n}/8`]);
 // Se anulan sólo movimientos de hoy, y no los que anotó el banco (el servidor lo vuelve a controlar).
 const canVoid = (p) => isAdmin() && payToolsOn() && stampLocal(p.created_at).slice(0, 10) === localISO(new Date()).slice(0, 10) && !/^neopayment /.test(p.reference || '');
@@ -5282,13 +5339,14 @@ on(
         <div class="vcard-actions">
           <button class="btn pill small" type="button" data-hist>${ICON.list}Historial</button>
           <button class="btn pill small" type="button" data-edit>Editar</button>
+          <button class="btn pill small" type="button" data-papers>${ICON.doc}Papeles</button>
           ${v.status !== 'alquilado' && fleetBranchOptions().length > 1 ? '<button class="btn pill small" type="button" data-branch>Cambiar sucursal</button>' : ''}
           ${v.status === 'alquilado' ? '' : `<button class="btn pill small${v.status === 'mantenimiento' ? ' warm' : ''}" type="button" data-shop>${ICON.wrench}${v.status === 'mantenimiento' ? 'Sacar del taller' : 'Mandar al taller'}</button>`}
           ${isAdmin() ? `<button class="btn icon danger" type="button" data-del aria-label="Borrar ${esc(v.plate)}" title="Borrar">${ICON.trash}</button>` : ''}
         </div>
       </article>`;
     // Fila de la vista en lista: lo mismo que la tarjeta, en una línea (útil con muchos autos).
-    const row = (v) => `<tr class="vcard-row" data-id="${v.id}"><td><span class="plate">${esc(v.plate)}</span></td><td><b>${esc([v.brand, v.model].filter(Boolean).join(' ') || v.category_name)}</b>${v.year ? ` <small class="muted">${esc(v.year)}</small>` : ''}</td><td>${esc(v.category_code)}</td><td>${esc(v.branch_name || '')}</td><td>${badge(v.status)}</td><td class="right nowrap">${num(v.km || 0)}</td><td class="nowrap">${v.insurance_expiry ? `<span class="doc-${dueTone(v.insurance_expiry)}">${fmtD(v.insurance_expiry)}</span>` : '—'}</td><td class="nowrap right"><button class="btn small" type="button" data-hist>Historial</button> <button class="btn small" type="button" data-edit>Editar</button></td></tr>`;
+    const row = (v) => `<tr class="vcard-row" data-id="${v.id}"><td><span class="plate">${esc(v.plate)}</span></td><td><b>${esc([v.brand, v.model].filter(Boolean).join(' ') || v.category_name)}</b>${v.year ? ` <small class="muted">${esc(v.year)}</small>` : ''}</td><td>${esc(v.category_code)}</td><td>${esc(v.branch_name || '')}</td><td>${badge(v.status)}</td><td class="right nowrap">${num(v.km || 0)}</td><td class="nowrap">${v.insurance_expiry ? `<span class="doc-${dueTone(v.insurance_expiry)}">${fmtD(v.insurance_expiry)}</span>` : '—'}</td><td class="nowrap right"><button class="btn small" type="button" data-hist>Historial</button> <button class="btn small" type="button" data-edit>Editar</button> <button class="btn small" type="button" data-papers>Papeles</button></td></tr>`;
     const table = (list) =>
       `<div class="table-wrap"><table><thead><tr><th>Placa</th><th>Auto</th><th>Categoría</th><th>Sucursal</th><th>Estado</th><th class="right">Km</th><th>Seguro vence</th><th></th></tr></thead><tbody>${list.map(row).join('')}</tbody></table></div>`;
     // Ajuste fleet_grouped: un título por categoría (en el orden de las tarifas) y debajo sus autos, en tarjetas o en lista.
@@ -5493,6 +5551,8 @@ on(
           load();
         });
         catalogPhotoField('vehicles', v, 'Foto del auto (se ve en esta pantalla y en el link de reservas)', paint);
+      } else if (e.target.closest('[data-papers]')) {
+        openVehiclePapers(v);
       } else if (e.target.closest('[data-del]')) {
         if (!(await confirmModal({ title: `Borrar ${v.plate}`, text: 'El auto se borra de la flota. Si tiene reservas, no se puede borrar: ponelo "Fuera de servicio".', ok: 'Borrar auto', danger: true }))) return;
         await run(() => DEL(`/vehicles/${v.id}`), 'Auto borrado');

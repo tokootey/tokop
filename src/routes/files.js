@@ -81,6 +81,9 @@ function removeCustomerDocuments(db, uploadsDir, customerId) {
   fs.rmSync(path.join(uploadsDir, 'clientes', String(Number(customerId))), { recursive: true, force: true });
 }
 
+/** Borra del disco los papeles de un auto borrado (las filas se van con el auto). */
+const removeVehicleFiles = (uploadsDir, vehicleId) => fs.rmSync(path.join(uploadsDir, 'autos', String(Number(vehicleId))), { recursive: true, force: true });
+
 /** Manda un archivo guardado, aislado: un archivo manipulado no puede ejecutar código en la app. */
 function sendStored(res, abs, f) {
   if (!fs.existsSync(abs)) fail(404, 'El archivo ya no está en el servidor');
@@ -248,6 +251,41 @@ function fileRoutes(db, uploadsDir) {
     res.status(204).end();
   });
 
+  // Papeles de cada auto (póliza, cédula, inspección…): subir otro se suma, no reemplaza.
+  router.post('/vehicles/:id/documents', express.raw({ type: () => true, limit: MAX_PDF }), zoned(db), (req, res) => {
+    const v = db.prepare('SELECT id, plate FROM vehicles WHERE id = ?').get(Number(req.params.id));
+    if (!v) fail(404, 'Auto inexistente');
+    const mime = uploadedType(req);
+    const name = String(req.query.name || `papel.${TYPES[mime]}`).replace(/[\\/\r\n]/g, '_').slice(0, 120);
+    const rel = path.join('autos', String(v.id), `${crypto.randomBytes(6).toString('hex')}.${TYPES[mime]}`);
+    fs.mkdirSync(path.join(uploadsDir, 'autos', String(v.id)), { recursive: true });
+    fs.writeFileSync(path.join(uploadsDir, rel), req.body);
+    const id = db
+      .prepare('INSERT INTO vehicle_files (vehicle_id, name, mime, size, path, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(v.id, name, mime, req.body.length, rel, req.user.id, nowLocal().replace('T', ' ')).lastInsertRowid;
+    audit(db, req, 'papel_subido', `auto ${v.plate}: ${name}`);
+    res.status(201).json(db.prepare('SELECT id, name, mime, size, created_at FROM vehicle_files WHERE id = ?').get(id));
+  });
+
+  router.get('/vehicles/:id/documents', (req, res) => {
+    res.json(db.prepare('SELECT id, name, mime, size, created_at FROM vehicle_files WHERE vehicle_id = ? ORDER BY id DESC').all(Number(req.params.id)));
+  });
+
+  const paperOf = (id) =>
+    db.prepare('SELECT f.*, v.plate FROM vehicle_files f JOIN vehicles v ON v.id = f.vehicle_id WHERE f.id = ?').get(Number(id)) || fail(404, 'Archivo inexistente');
+  router.get('/vehicle-documents/:id', (req, res) => {
+    const f = paperOf(req.params.id);
+    sendStored(res, path.join(uploadsDir, f.path), f);
+  });
+
+  router.delete('/vehicle-documents/:id', (req, res) => {
+    const f = paperOf(req.params.id);
+    db.prepare('DELETE FROM vehicle_files WHERE id = ?').run(f.id);
+    fs.rmSync(path.join(uploadsDir, f.path), { force: true });
+    audit(db, req, 'papel_borrado', `auto ${f.plate}: ${f.name}`);
+    res.status(204).end();
+  });
+
   // Foto de cada auto y de cada categoría. La del auto la carga cualquiera del mostrador; la de la categoría, el administrador (como las tarifas).
   for (const table of ['vehicles', 'categories']) {
     const guard = table === 'categories' ? [requireAdmin] : [];
@@ -268,4 +306,4 @@ function fileRoutes(db, uploadsDir) {
   return router;
 }
 
-module.exports = { fileRoutes, sendCatalogPhoto, sendStored, uploadedType, saveReservationFile, saveCustomerDocument, MAX_PDF, looksLike, TYPES, STAGES, DOC_KINDS, removeCustomerDocuments };
+module.exports = { fileRoutes, sendCatalogPhoto, sendStored, uploadedType, saveReservationFile, saveCustomerDocument, MAX_PDF, looksLike, TYPES, STAGES, DOC_KINDS, removeCustomerDocuments, removeVehicleFiles };

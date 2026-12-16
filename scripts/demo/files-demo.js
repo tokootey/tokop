@@ -24,6 +24,7 @@ const MAX_DRIVERS = 10;
 function fileRoutes(db) {
   db.exec('CREATE TABLE IF NOT EXISTS demo_blobs (file_id INTEGER PRIMARY KEY, data BLOB)');
   db.exec('CREATE TABLE IF NOT EXISTS demo_doc_blobs (file_id INTEGER PRIMARY KEY, data BLOB)');
+  db.exec('CREATE TABLE IF NOT EXISTS demo_paper_blobs (file_id INTEGER PRIMARY KEY, data BLOB)');
   const router = express.Router();
   const logAction = (reservationId, userId, action, detail) =>
     db.prepare('INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, ?, ?)').run(reservationId, userId || null, action, detail);
@@ -124,6 +125,47 @@ function fileRoutes(db) {
   router.delete('/documents/:id', (req, res) => {
     db.prepare('DELETE FROM customer_files WHERE id = ?').run(Number(req.params.id));
     db.prepare('DELETE FROM demo_doc_blobs WHERE file_id = ?').run(Number(req.params.id));
+    res.status(204).end();
+  });
+
+  // Papeles de cada auto (como en src/routes/files.js).
+  router.post('/vehicles/:id/documents', async (req, res, next) => {
+    try {
+      const v = db.prepare('SELECT id FROM vehicles WHERE id = ?').get(Number(req.params.id));
+      if (!v) fail(404, 'Auto inexistente');
+      const mime = String(req.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!TYPES[mime]) fail(415, 'Formato no admitido: subí fotos (JPG, PNG, HEIC) o PDF');
+      const bytes = new Uint8Array(await req.body.arrayBuffer());
+      if (!bytes.length) fail(400, 'El archivo está vacío');
+      if (bytes.length > MAX_PDF) fail(413, 'El archivo es demasiado grande (máximo 10 MB)');
+      if (mime !== 'application/pdf' && bytes.length > MAX_PHOTO) fail(413, 'La foto pesa más de 1 MB. Subila desde el panel, que la achica sola.');
+      const id = Number(
+        db
+          .prepare('INSERT INTO vehicle_files (vehicle_id, name, mime, size, path, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+          .run(v.id, String(req.query.name || `papel.${TYPES[mime]}`).slice(0, 120), mime, bytes.length, 'demo', req.user.id, nowLocal().replace('T', ' ')).lastInsertRowid,
+      );
+      db.prepare('INSERT OR REPLACE INTO demo_paper_blobs (file_id, data) VALUES (?, ?)').run(id, bytes);
+      res.status(201).json(db.prepare('SELECT id, name, mime, size, created_at FROM vehicle_files WHERE id = ?').get(id));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/vehicles/:id/documents', (req, res) => {
+    res.json(db.prepare('SELECT id, name, mime, size, created_at FROM vehicle_files WHERE vehicle_id = ? ORDER BY id DESC').all(Number(req.params.id)));
+  });
+
+  router.get('/vehicle-documents/:id', (req, res) => {
+    const f = db.prepare('SELECT * FROM vehicle_files WHERE id = ?').get(Number(req.params.id));
+    const b = f && db.prepare('SELECT data FROM demo_paper_blobs WHERE file_id = ?').get(f.id);
+    if (!b) fail(404, 'Archivo inexistente');
+    res.set('Content-Type', f.mime);
+    res.blob(new Blob([b.data], { type: f.mime }));
+  });
+
+  router.delete('/vehicle-documents/:id', (req, res) => {
+    db.prepare('DELETE FROM vehicle_files WHERE id = ?').run(Number(req.params.id));
+    db.prepare('DELETE FROM demo_paper_blobs WHERE file_id = ?').run(Number(req.params.id));
     res.status(204).end();
   });
 
