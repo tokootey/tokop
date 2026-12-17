@@ -440,11 +440,11 @@ function renderBranchPick() {
   const list = state.branches.filter((b) => b.active && !b.pickup_only); // los puntos de entrega no son sucursales
   let saved = null;
   try {
-    saved = Number(localStorage.getItem(BRANCH_KEY));
+    saved = localStorage.getItem(BRANCH_KEY); // '' = eligió "Todas"; null = nunca eligió
   } catch {}
   // Sin una elegida en este navegador, arranca en la sucursal asignada al usuario (si tiene).
   const mine = Number(state.user.branch_id);
-  state.branch = list.length < 2 ? null : list.some((b) => b.id === saved) ? saved : list.some((b) => b.id === mine) ? mine : null;
+  state.branch = list.length < 2 || saved === '' ? null : list.some((b) => b.id === Number(saved)) ? Number(saved) : list.some((b) => b.id === mine) ? mine : null;
   $('#branch-pick').classList.toggle('hidden', list.length < 2 || !!state.user.owner_mode);
   $('#branch-select').innerHTML = `<option value="">${L('Todas', 'All')}</option>${list.map((b) => `<option value="${b.id}"${b.id === state.branch ? ' selected' : ''}>${esc(b.name)}</option>`).join('')}`;
 }
