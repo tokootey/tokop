@@ -125,7 +125,8 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
       .prepare(
         `SELECT r.id, r.code, r.status, r.source, r.external_id, r.pickup_at, r.return_at, r.days, r.total, r.vehicle_id,
                 c.full_name AS customer_name, c.phone AS customer_phone, cat.code AS category_code, cat.name AS category_name,
-                v.plate AS vehicle_plate, ${placeSql('deliver', 'pb')} AS pickup_branch_name, ${placeSql('return', 'rb')} AS return_branch_name
+                v.plate AS vehicle_plate, (SELECT k.number FROM contracts k WHERE k.reservation_id = r.id) AS contract_number,
+                ${placeSql('deliver', 'pb')} AS pickup_branch_name, ${placeSql('return', 'rb')} AS return_branch_name
          FROM reservations r
          JOIN customers c ON c.id = r.customer_id
          JOIN categories cat ON cat.id = r.category_id
@@ -180,7 +181,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     // Antes de entregar el auto, el costo de la entrega en hotel se pone o se saca del precio.
     if (['pendiente', 'confirmada'].includes(r.status)) {
       const before = r.extras.map((e) => e.extra_id).sort().join();
-      const extras = withHotelExtra(db, r.extras, h);
+      const extras = withHotelExtra(db, r.extras, h, r.category_code, r.hotel && r.hotel.zone);
       if (extras.map((e) => e.extra_id).sort().join() !== before) R.updateReservation(db, r.id, { extras }, req.user.id);
     }
     res.json(R.getReservation(db, r.id));
@@ -252,6 +253,9 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   router.post('/reservations/:id/note', (req, res) => res.json(R.addNote(db, req.params.id, req.body, req.user.id)));
   router.post('/reservations/:id/extend', (req, res) => res.json(R.extendReservation(db, req.params.id, req.body || {}, req.user.id)));
   router.post('/reservations/:id/places', (req, res) => res.json(R.changePlaces(db, req.params.id, req.body || {}, req.user.id)));
+  router.post('/reservations/:id/rate', (req, res) => res.json(R.correctRate(db, req.params.id, req.body || {}, req.user.id)));
+  // Como los demás cargos: corregirlos o borrarlos baja la deuda, sólo administradores.
+  router.put('/reservations/:id/return-charges/:index', requireAdmin, (req, res) => res.json(R.editReturnCharge(db, req.params.id, req.params.index, req.body || {}, req.user.id)));
   router.get('/reservations/:id/move-options', (req, res) => res.json(R.moveOptions(db, req.params.id)));
   router.post('/reservations/:id/swap', (req, res) => res.json(R.swapVehicles(db, req.params.id, req.body.reservation_id, req.user.id)));
   router.post('/reservations/:id/assign', (req, res) => res.json(R.assignVehicle(db, req.params.id, req.body.vehicle_id, req.user.id)));
@@ -271,9 +275,10 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     if (((req.body || {}).kind || 'pago') === 'pago') paylinks.afterPayment(db, r.id, Number(req.body.amount)).catch(() => {});
     res.json(r);
   });
-  // Ajuste payment_tools: descontar un cargo de la garantía retenida y anular un movimiento del día (esto último, sólo administradores).
+  // Ajuste payment_tools: descontar un cargo de la garantía retenida y anular un movimiento del día (esto último, sólo administradores, o también el operador con staff_void).
   router.post('/reservations/:id/deposit-charge', (req, res) => res.json(R.chargeDeposit(db, req.params.id, req.body || {}, req.user.id)));
-  router.post('/reservations/:id/payments/:payment/void', requireAdmin, (req, res) => res.json(R.voidPayment(db, req.params.id, req.params.payment, req.body || {}, req.user.id)));
+  const canVoid = (req, res, next) => (req.user && req.user.role === 'operador' && getSettings(db).staff_void === '1' ? next() : requireAdmin(req, res, next));
+  router.post('/reservations/:id/payments/:payment/void', canVoid, (req, res) => res.json(R.voidPayment(db, req.params.id, req.params.payment, req.body || {}, req.user.id)));
 
   // Choferes: multas u otros cargos a cuenta del chofer, y lectura de km (cobra los km extra del período).
   const rentalOf = (id) => {
@@ -295,10 +300,10 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     R.log(db, r.id, req.user.id, 'cargo_borrado', `#${req.params.charge}`);
     res.json(R.getReservation(db, r.id));
   });
-  // Ajuste driver_charges: corregir el importe o el detalle de un cargo, hasta que el contrato se cierra. Sólo administradores, como borrarlo.
+  // Ajustes driver_charges o contract_fixes: corregir el importe o el detalle de un cargo, hasta que el contrato se cierra. Sólo administradores, como borrarlo.
   router.put('/reservations/:id/charges/:charge', requireAdmin, (req, res) => {
     const r = rentalOf(req.params.id);
-    if (getSettings(db).driver_charges !== '1') fail(404, 'Cargo inexistente');
+    if (getSettings(db).driver_charges !== '1' && getSettings(db).contract_fixes !== '1') fail(404, 'Cargo inexistente');
     if (r.contract && r.contract.closed_at) fail(409, 'El contrato ya está cerrado: los cargos no se cambian');
     const amount = Number((req.body || {}).amount);
     if (!(amount > 0)) fail(400, 'Importe inválido');
@@ -397,6 +402,13 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   // Total final (con los cargos de la devolución y los sueltos) y lo cobrado de un contrato: lo usan Facturas del mes y Cuentas por cobrar.
   const CONTRACT_MONEY = `COALESCE(k.final_total, r.total) + (SELECT COALESCE(SUM(x.amount), 0) FROM rental_charges x WHERE x.reservation_id = r.id) AS total,
                 (SELECT COALESCE(SUM(CASE WHEN p.kind = 'pago' THEN p.amount WHEN p.kind = 'devolucion' THEN -p.amount ELSE 0 END), 0) FROM payments p WHERE p.reservation_id = r.id) AS paid`;
+  // Todo lo que generó un cliente: sus alquileres entregados, con los cargos.
+  router.get('/customers/:id/total', (req, res) => {
+    const rows = db
+      .prepare(`SELECT ${CONTRACT_MONEY} FROM reservations r LEFT JOIN contracts k ON k.reservation_id = r.id WHERE r.customer_id = ? AND r.status IN ('en_curso', 'finalizada')`)
+      .all(Number(req.params.id));
+    res.json({ rentals: rows.length, total: Math.round(rows.reduce((a, x) => a + x.total, 0) * 100) / 100 });
+  });
   // Cuentas por cobrar (ajuste receivables): contratos con el auto ya devuelto y saldo sin cobrar, de cualquier mes. Planilla con ?format=csv.
   router.get('/receivables', (req, res) => {
     if (getSettings(db).receivables !== '1' || !['admin', 'contable'].includes(req.user.role)) fail(403, 'Tu usuario no tiene permiso para eso');
@@ -425,6 +437,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   });
   // Facturas del mes: los contratos con el auto devuelto ese mes, con su total final (cargos incluidos), lo cobrado y el saldo.
   router.get('/closed-contracts', (req, res) => {
+    if (getSettings(db).billing_admin === '1' && req.user.role !== 'admin') fail(403, 'La facturación la ve sólo el administrador');
     const month = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? req.query.month : nowLocal().slice(0, 7);
     const branch = Number(req.query.branch) || 0;
     const cents = (n) => Math.round(n * 100) / 100;

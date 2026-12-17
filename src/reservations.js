@@ -85,13 +85,15 @@ function balance(r) {
   const due = (r.contract && r.contract.final_total !== null && r.contract.final_total !== undefined ? r.contract.final_total : r.total) + extra;
   let paid = 0;
   let deposit = 0;
+  let checkin = 0; // la parte de la garantía que es un check-in con tarjeta de crédito
   for (const p of r.payments) {
+    if (p.checkin === 1) checkin += p.kind === 'garantia' ? p.amount : -p.amount;
     if (p.kind === 'pago') paid += p.amount;
     else if (p.kind === 'devolucion') paid -= p.amount;
     else if (p.kind === 'garantia') deposit += p.amount;
     else if (p.kind === 'devolucion_garantia') deposit -= p.amount;
   }
-  return { due: round2(due), paid: round2(paid), pending: round2(due - paid), deposit_held: round2(deposit) };
+  return { due: round2(due), paid: round2(paid), pending: round2(due - paid), deposit_held: round2(deposit), deposit_checkin: round2(checkin) };
 }
 
 function nextCode(db, prefix) {
@@ -211,7 +213,8 @@ function createReservation(db, input, userId) {
   Object.assign(data, choferes.normTerms(data, getSettings(db)));
   const status = data.status && ['pendiente', 'confirmada'].includes(data.status) ? data.status : 'pendiente';
   // Entrega en hotel: se suma sola su tarifa (adicional "Entrega en hotel"), si la agencia le puso precio.
-  if (normalizeHotel(data.hotel)) data.extras = withHotelExtra(db, data.extras, true);
+  const place = normalizeHotel(data.hotel);
+  if (place) data.extras = withHotelExtra(db, data.extras, place, (categoryOf(db, data) || {}).code);
   data.extras = withYoungInsurance(db, data);
   assertExtrasFit(db, data);
 
@@ -550,7 +553,7 @@ function extendReservation(db, id, input, userId) {
   if (!shorter && !isVehicleFree(db, { vehicle_id: r.vehicle_id, pickup_at: r.return_at, return_at, exclude_reservation_id: r.id })) {
     fail(409, 'El auto ya está reservado en esos días: cambiá de auto la otra reserva antes de extender');
   }
-  const quote = computeQuote(db, { ...r, return_at, exclude_reservation_id: r.id, dynamic_pct: (r.pricing && r.pricing.dynamic_pct) || 0 });
+  const quote = computeQuote(db, { ...r, return_at, exclude_reservation_id: r.id, dynamic_pct: (r.pricing && r.pricing.dynamic_pct) || 0 }, { rate: r.pricing && r.pricing.corrected_rate });
   const { days } = quote;
   const agreed = r.pricing && r.pricing.calculated_total !== undefined;
   const given = input.extra_amount !== undefined && input.extra_amount !== null && input.extra_amount !== '';
@@ -575,6 +578,49 @@ function extendReservation(db, id, input, userId) {
   updated.dropped = dropOutbid(db, updated, userId);
   emit(db, 'reservation.updated', publicView(updated));
   return updated;
+}
+
+const contractFixes = (db) => getSettings(db).contract_fixes === '1';
+
+/** Corrige un precio mal cargado con el contrato abierto (ajuste contract_fixes): la tarifa por día (recalcula con seguro y adicionales) o directamente el precio final. */
+function correctRate(db, id, input, userId) {
+  if (!contractFixes(db)) fail(403, 'Esta agencia no tiene activado corregir la tarifa');
+  const r = getReservation(db, id);
+  if (!r) fail(404, 'Reserva inexistente');
+  if (r.status !== 'en_curso' || !r.contract || r.periods.length) fail(409, 'La tarifa se corrige con el contrato abierto');
+  const given = (v) => v !== undefined && v !== null && v !== '';
+  if (given(input.rate) === given(input.total)) fail(400, 'Completá una de las dos: la tarifa por día o el precio final');
+  const value = round2(Number(given(input.rate) ? input.rate : input.total));
+  if (!(value > 0)) fail(400, 'El importe tiene que ser un número mayor a 0');
+  const old = r.pricing || {};
+  const pricing = given(input.rate)
+    ? computeQuote(db, { ...r, no_deposit: old.no_deposit, exclude_reservation_id: r.id }, { rate: value })
+    : { ...old, source: 'acordado', calculated_total: old.calculated_total === undefined ? r.total : old.calculated_total, total: value };
+  delete pricing.extensions; // los importes de las extensiones eran los de la tarifa anterior
+  db.prepare('UPDATE reservations SET total = ?, pricing = ?, updated_at = ? WHERE id = ?').run(pricing.total, JSON.stringify(pricing), nowLocal(), r.id);
+  log(db, r.id, userId, 'tarifa_corregida', `Total: ${r.total} → ${pricing.total}${given(input.rate) ? ` (tarifa por día ${value})` : ''}`);
+  const updated = getReservation(db, r.id);
+  emit(db, 'reservation.updated', publicView(updated));
+  return updated;
+}
+
+/** Corrige o quita (importe 0) un cargo de la devolución, hasta que el contrato se cierra (ajuste contract_fixes). `concept` es el que se veía: si ya cambió, no se toca otro renglón. */
+function editReturnCharge(db, id, index, input, userId) {
+  if (!contractFixes(db)) fail(403, 'Esta agencia no tiene activado corregir los cargos');
+  const r = getReservation(db, id);
+  if (!r) fail(404, 'Reserva inexistente');
+  const k = r.contract;
+  const line = k && k.charges && k.charges.lines[Number(index)];
+  if (!line || line.concept !== input.concept) fail(404, 'Ese cargo ya cambió: recargá la página');
+  if (k.closed_at) fail(409, 'El contrato ya está cerrado: los cargos no se cambian');
+  const amount = input.amount === undefined || input.amount === null || input.amount === '' ? NaN : round2(Number(input.amount));
+  if (!(amount >= 0)) fail(400, 'Importe inválido');
+  const diff = round2(amount - line.amount);
+  const lines = k.charges.lines.map((l) => (l === line ? { ...l, amount } : l)).filter((l) => l !== line && l.amount !== 0);
+  const charges = { ...k.charges, lines, total: round2(k.charges.total + diff) };
+  db.prepare('UPDATE contracts SET charges = ?, final_total = ? WHERE id = ?').run(JSON.stringify(charges), round2(k.final_total + diff), k.id);
+  log(db, r.id, userId, amount ? 'cargo_editado' : 'cargo_borrado', `${line.concept}: ${line.amount}${amount ? ` → ${amount}` : ''}`);
+  return getReservation(db, r.id);
 }
 
 /** Cambia el lugar de retiro y de devolución de un alquiler en curso (el contrato ya está hecho). No toca el precio. */
@@ -702,7 +748,9 @@ function checkinInput(db, id, input) {
   if (!(inKm >= r.contract.out_km)) fail(400, `El km de devolución debe ser mayor o igual al de salida (${r.contract.out_km})`);
   const inFuel = Number(input.in_fuel);
   if (!(inFuel >= 0 && inFuel <= 8)) fail(400, 'Combustible: valor entre 0 y 8 (octavos)');
-  return { r, inKm, inFuel, inAt: normDateTime(input.in_at) || nowLocal() };
+  // Ajuste return_now: vale el momento en que entra el auto (o en que se recibió sin inspección), no la fecha que se escriba.
+  const inAt = getSettings(db).return_now === '1' ? r.contract.received_at || nowLocal() : normDateTime(input.in_at) || nowLocal();
+  return { r, inKm, inFuel, inAt };
 }
 
 /** Antes de cerrar la devolución: km recorridos, km de más, combustible faltante y los cargos que saldrían. No guarda nada. */
@@ -801,13 +849,21 @@ function addPayment(db, id, input, userId) {
   if (!r) fail(404, 'Reserva inexistente');
   const amount = Number(input.amount);
   if (!(amount > 0)) fail(400, 'Importe inválido');
-  const kind = ['pago', 'devolucion', 'garantia', 'devolucion_garantia'].includes(input.kind) ? input.kind : 'pago';
+  // Ajuste split_payments: el check-in con tarjeta de crédito es una garantía aparte, que no es plata cobrada.
+  const auto = paymentTools(db) && getSettings(db).split_payments === '1' && !r.periods.length;
+  const checkin = auto && [true, 1, '1'].includes(input.checkin);
+  let kind = ['pago', 'devolucion', 'garantia', 'devolucion_garantia'].includes(input.kind) ? input.kind : 'pago';
+  if (checkin && kind === 'devolucion') fail(400, 'Para soltar un check-in elegí "Devolución de garantía"');
+  if (checkin && kind === 'pago') kind = 'garantia';
+  if (checkin && kind === 'devolucion_garantia' && amount > r.balance.deposit_checkin + 0.005) fail(400, `El check-in retenido es ${r.balance.deposit_checkin}`);
   const notes = input.notes ? String(input.notes).trim().slice(0, 500) : null;
   const method = input.method || 'efectivo';
   const branch = Number(input.branch_id) || r.pickup_branch_id || null;
   // Pago repartido (ajuste payment_tools): de un solo cobro, una parte es garantía. Quedan dos movimientos con el mismo medio y comprobante.
   const given = input.deposit_part !== undefined && input.deposit_part !== null && input.deposit_part !== '';
-  const part = kind === 'pago' && given && paymentTools(db) ? Number(input.deposit_part) : 0;
+  // Con el ajuste, lo que pasa del saldo del alquiler queda de garantía sin que nadie lo reparta a mano.
+  const spare = auto && !input.discount && input.method !== 'repuesto' ? Math.max(0, round2(amount - Math.max(0, r.balance.pending))) : 0;
+  const part = kind !== 'pago' ? 0 : given && paymentTools(db) ? Number(input.deposit_part) : spare;
   if (!(part >= 0) || part > amount + 0.005) fail(400, 'La parte de garantía tiene que ser un importe entre 0 y el total cobrado');
   const rent = round2(amount - part);
   // Descuento por forma de pago (choferes): lo calcula el sistema; el que cobra solo elige cuál.
@@ -819,10 +875,13 @@ function addPayment(db, id, input, userId) {
     if (offer.key !== 'dia' && rent < offer.net - 0.005) fail(400, `Para ese descuento tiene que pagar ${offer.net}`);
   }
   const discount = offer && offer.key === 'dia' && rent < offer.net - 0.005 ? { ...offer, discount: round2((rent * offer.pct) / 100) } : offer;
+  // Una garantía de antes del ajuste no entró en la caja: su devolución tampoco sale (salvo en efectivo, como siempre).
+  const counted = r.payments.reduce((a, p) => a + (p.checkin !== 0 ? 0 : p.kind === 'garantia' ? p.amount : -p.amount), 0);
+  const mark = (k) => (!auto || !k.includes('garantia') ? null : checkin ? 1 : k === 'garantia' || counted >= amount - 0.005 ? 0 : null);
   const put = (k, a) =>
     db
-      .prepare('INSERT INTO payments (reservation_id, kind, method, amount, reference, created_by, notes, branch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(r.id, k, method, a, input.reference || null, userId || null, [notes, part > 0 ? `Parte de un cobro de ${round2(amount)}` : null].filter(Boolean).join(' · ') || null, branch);
+      .prepare('INSERT INTO payments (reservation_id, kind, method, amount, reference, created_by, notes, branch_id, checkin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(r.id, k, method, a, input.reference || null, userId || null, [notes, part > 0 ? `Parte de un cobro de ${round2(amount)}` : null].filter(Boolean).join(' · ') || null, branch, mark(k));
   tx(db, () => {
     const paid = rent > 0 ? put(kind, rent) : null;
     if (discount && paid) choferes.addDiscount(db, r, discount, Number(paid.lastInsertRowid), userId);
@@ -876,7 +935,9 @@ function chargeDeposit(db, id, input, userId) {
     .join(': ')
     .slice(0, 200);
   if (!concept) fail(400, 'Indicá el concepto del descuento');
-  if (amount > r.balance.deposit_held + 0.005) fail(400, `La garantía retenida es ${r.balance.deposit_held}: no alcanza para descontar ${amount}`);
+  const held = round2(r.balance.deposit_held - r.balance.deposit_checkin);
+  if (amount > held + 0.005)
+    fail(400, `La garantía retenida es ${held}: no alcanza para descontar ${amount}${r.balance.deposit_checkin > 0 ? '. El check-in con tarjeta no es plata cobrada: cobralo en la tarjeta y registralo como pago' : ''}`);
   const existing = input.existing === true || input.existing === 1 || input.existing === '1';
   if (existing && amount > r.balance.pending + 0.005) fail(400, `El saldo que figura en la reserva es ${r.balance.pending}: es menor que ese importe`);
   tx(db, () => {
@@ -888,7 +949,7 @@ function chargeDeposit(db, id, input, userId) {
   return getReservation(db, r.id);
 }
 
-/** Anula un movimiento mal cargado (ajuste payment_tools, sólo administradores): sale de payments y queda en payments_voided con el motivo. */
+/** Anula un movimiento mal cargado (ajuste payment_tools; quién puede, lo decide la ruta): sale de payments y queda en payments_voided con el motivo. */
 function voidPayment(db, id, paymentId, input, userId) {
   if (!paymentTools(db)) fail(403, 'Esta agencia no tiene activado anular movimientos');
   const p = db.prepare('SELECT * FROM payments WHERE id = ? AND reservation_id = ?').get(Number(paymentId), Number(id));
@@ -960,6 +1021,8 @@ module.exports = {
   setParties,
   extendReservation,
   changePlaces,
+  correctRate,
+  editReturnCharge,
   addNote,
   checkoutCheck,
   requireHandover,

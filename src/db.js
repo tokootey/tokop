@@ -642,7 +642,16 @@ const DEFAULT_SETTINGS = {
   quick_return: '0', // '1': botón "Recibir sin inspección": el auto vuelve y el km, el combustible y las fotos se cargan después; el contrato sigue abierto
   fleet_by_branch: '0', // '1': a una reserva o contrato sólo se le asigna un auto que esté en su sucursal de retiro (availability.js, reservations.assertBranch)
   fleet_by_branch: '0', // '1': a una reserva o contrato sólo se le asigna un auto que esté en su sucursal de retiro (availability.js, reservations.assertBranch)
-  customer_search: '0', // '1': en la reserva nueva (rápida) se busca al cliente ya cargado por nombre, documento o WhatsApp
+  staff_void: '0', // '1': con payment_tools, el operador también anula movimientos del día (con motivo, y queda quién fue)
+  billing_admin: '0', // '1': Facturas del mes la ve sólo el administrador
+  return_now: '0', // '1': la fecha de devolución es la del momento en que se recibe el auto: no se elige
+  split_payments: '0', // '1': con payment_tools, un cobro cubre primero el alquiler y lo que sobra queda de garantía; el check-in con tarjeta de crédito va aparte y no entra en la caja
+  contract_fixes: '0', // '1': con el contrato abierto se corrige la tarifa, y los cargos de la devolución hasta el cierre
+  overdue_column: '0', // '1': Hoy muestra aparte a los que no devolvieron el auto a tiempo
+  customer_total: '0', // '1': el historial del cliente muestra el total de todo lo que generó
+  quote_pdf: '0', // '1': "Nueva reserva" arma una cotización en PDF sin guardar la reserva
+  excel_lists: '0', // '1': botón para bajar a Excel los listados (clientes, autos, reservas y contratos, facturas)
+  customer_search: '0', // '1': en la reserva nueva (rápida) se busca al cliente ya cargado por nombre o documento
   inspection_videos: '0', // '1': en las fotos de la entrega y la devolución también se suben videos cortos (files.js: tope por video y por reserva)
   date_typing: '0', // '1': en los formularios la fecha se puede escribir a mano (DD/MM/AAAA), además del calendario
   sign_here: '0', // '1': botón "Firmar en esta pantalla" en la reserva (abre el contrato para firmar en el mismo equipo, sin mandar el link)
@@ -688,6 +697,7 @@ const DEFAULT_SETTINGS = {
   express_requires_payment: '0', // '1': la entrega express (pre-entrega) sólo se hace con la reserva paga
   chat_hotel: '0', // '1': el link de reservas ofrece llevar el auto al hotel del cliente
   chat_home: '0', // '1': esa opción se llama "Entrega a domicilio (hotel, oficina o residencia)" y se elige también en la devolución
+  neutral_spanish: '0', // '1': español de Panamá ("tienes", no "tenés") en las pantallas y los mensajes (public/neutro.js)
   chat_places_first: '', // códigos de los lugares que salen primero en el link (TRA, VLU); el primero es además la oficina de donde sale el auto a domicilio
   chat_faq: '',
   chat_confirm_wa: '0', // '1': al terminar el pedido el cliente confirma por WhatsApp y no se le pide la tarjeta
@@ -772,6 +782,8 @@ function migrate(db) {
   if (!has('reservations', 'customer_no_drive')) db.exec('ALTER TABLE reservations ADD COLUMN customer_no_drive INTEGER NOT NULL DEFAULT 0');
   // Adicional o seguro sólo para algunas categorías: sus códigos separados por coma (vacío = todas).
   if (!has('extras', 'categories')) db.exec('ALTER TABLE extras ADD COLUMN categories TEXT');
+  // Recargo que el link de reservas ofrece como lugar de la entrega a domicilio, con este nombre (src/hotel.js).
+  if (!has('extras', 'delivery_zone')) db.exec('ALTER TABLE extras ADD COLUMN delivery_zone TEXT');
   // Modo choferes: tarifa mensual y km por período en la categoría, datos del chofer y su garante, service cada X km.
   if (!has('categories', 'monthly_rate')) db.exec('ALTER TABLE categories ADD COLUMN monthly_rate REAL NOT NULL DEFAULT 0');
   if (!has('categories', 'km_per_period')) db.exec('ALTER TABLE categories ADD COLUMN km_per_period INTEGER NOT NULL DEFAULT 0');
@@ -805,6 +817,8 @@ function migrate(db) {
   if (!has('payments', 'notes')) db.exec('ALTER TABLE payments ADD COLUMN notes TEXT');
   // Sucursal donde se cobró (caja diaria). En los pagos viejos queda vacía: cuenta la sucursal de retiro.
   if (!has('payments', 'branch_id')) db.exec('ALTER TABLE payments ADD COLUMN branch_id INTEGER');
+  // Garantías con el ajuste split_payments: 1 = check-in con tarjeta de crédito (no es plata cobrada), 0 = plata recibida. Vacío en las de antes: su caja no cambia.
+  if (!has('payments', 'checkin')) db.exec('ALTER TABLE payments ADD COLUMN checkin INTEGER');
   // Sucursal de cada usuario: lo que cobra entra en la caja de esa sucursal (funciones en prueba).
   if (!has('users', 'branch_id')) db.exec('ALTER TABLE users ADD COLUMN branch_id INTEGER');
   // Traslados de autos entre sucursales, para el historial del auto.

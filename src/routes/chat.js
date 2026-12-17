@@ -6,7 +6,7 @@ const { computeQuote, youngPricing, youngRules, rentalDays } = require('../prici
 const { categoryAvailability, OUT_OF_FLEET } = require('../availability');
 const { ingestQuote } = require('../integration');
 const { cardUrlFor, docsLink, branding } = require('../delivery');
-const { saveHotel, withHotelExtra, hotelExtra } = require('../hotel');
+const { saveHotel, withHotelExtra, hotelExtra, zoneExtras, zoneExtra } = require('../hotel');
 const R = require('../reservations');
 const neopayment = require('../neopayment');
 const { fail, normDateTime, nowLocal } = require('../util');
@@ -145,6 +145,13 @@ function chatRoutes(db, { publicQuery = '', uploadsDir } = {}) {
     if (problem) fail(400, problem);
   };
 
+  // Lugar de la entrega a domicilio: si el cliente mandó uno, tiene que estar en la lista (si no, saldría con el precio de otro).
+  const zoneOf = (hotel) => {
+    const zone = str((hotel && hotel.zone) || '', 80);
+    if (zone && !zoneExtras(db).some((x) => x.zone === zone)) fail(400, 'Elegí el lugar de entrega de la lista');
+    return zone;
+  };
+
   router.get('/config', (req, res) => {
     const s = req.settings;
     res.json({
@@ -160,7 +167,7 @@ function chatRoutes(db, { publicQuery = '', uploadsDir } = {}) {
       hide_email: s.hide_customer_email === '1',
       pay_gateway: neopayment.configured(s), // con el banco conectado, el cliente elige pagar con tarjeta ahí mismo o dejar el pedido
 
-      hotel: s.chat_hotel === '1' ? { fee: (hotelExtra(db) || {}).price || 0, home: s.chat_home === '1' } : null,
+      hotel: s.chat_hotel === '1' ? { fee: (hotelExtra(db) || {}).price || 0, home: s.chat_home === '1', zones: s.chat_home === '1' ? zoneExtras(db).map(({ zone, price, categories }) => ({ zone, price, categories })) : [] } : null,
       express_places: db.prepare('SELECT code FROM branches WHERE active = 1 AND express_24h = 1').all().map((x) => x.code),
       express_before: in24h(agencyNow(s.country)),
       amex_by_whatsapp: s.country === 'PA', // en Panamá, Amex se cobra aparte: el cliente lo pide por WhatsApp
@@ -194,6 +201,7 @@ function chatRoutes(db, { publicQuery = '', uploadsDir } = {}) {
     // "Hoy" es el día de la agencia, no el del servidor: si no, de tardecita ya no dejaba reservar para el mismo día.
     if (pickup_at.slice(0, 10) < agencyNow(req.settings.country).slice(0, 10)) fail(400, 'La fecha de retiro ya pasó');
     const hotel = req.settings.chat_hotel === '1' && Boolean(b.hotel);
+    const zone = hotel ? zoneOf(b.hotel) : '';
     // deliver: false = retira en una sucursal y sólo la devolución es a domicilio.
     const pickupCode = hotel && b.hotel.deliver !== false ? officeCode() : b.pickup_branch;
     checkPickup(req, pickupCode, pickup_at);
@@ -209,10 +217,10 @@ function chatRoutes(db, { publicQuery = '', uploadsDir } = {}) {
       birth_date: /^\d{4}-\d{2}-\d{2}$/.test(str(b.birth_date, 10)) ? str(b.birth_date, 10) : '',
     };
     // A cada categoría se le suman sólo los adicionales que le corresponden.
-    const extrasFor = (c) => withHotelExtra(db, pickedExtras.filter((e) => R.extraFits(e, c)).map((e) => ({ extra_id: e.id, quantity: 1 })), hotel);
+    const extrasFor = (c) => withHotelExtra(db, pickedExtras.filter((e) => R.extraFits(e, c)).map((e) => ({ extra_id: e.id, quantity: 1 })), hotel && { zone }, c.code);
     const inquiry = inquiryOnly(db, pickup_at, return_at);
     const options = categoryAvailability(db, range)
-      .filter((c) => c.available > 0)
+      .filter((c) => c.available > 0 && (!zone || zoneExtra(db, zone, c.code)))
       .map((c) => {
         // Sin precio: la agencia lo conversa por WhatsApp.
         if (inquiry.has(c.code)) return { code: c.code, name: c.name, photo: photoName(c.id), description: c.description || '', seats: c.seats, transmission: c.transmission, inquiry_only: true, total: Infinity };
@@ -238,6 +246,8 @@ function chatRoutes(db, { publicQuery = '', uploadsDir } = {}) {
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'El email no parece válido');
     const hotel = req.settings.chat_hotel === '1' && b.hotel && typeof b.hotel === 'object' ? b.hotel : null;
     if (hotel && (!str(hotel.name, 120) || !str(hotel.address, 200))) fail(400, 'Poné el nombre y la dirección del hotel');
+    const zone = hotel ? zoneOf(hotel) : '';
+    if (zone && !zoneExtra(db, zone, str(b.category, 20))) fail(409, 'Ese auto no se entrega en ese lugar. Elegí otro auto o escribinos');
     const delivers = Boolean(hotel) && hotel.deliver !== false;
     const pickupCode = delivers ? officeCode() : str(b.pickup_branch, 20);
     checkPickup(req, pickupCode, normDateTime(str(b.pickup_at, 20)));
@@ -279,8 +289,8 @@ function chatRoutes(db, { publicQuery = '', uploadsDir } = {}) {
     const rid = db.prepare('SELECT id FROM reservations WHERE code = ?').get(result.reservation.code).id;
     if (hotel) {
       try {
-        const h = saveHotel(db, rid, { ...hotel, deliver: delivers ? 1 : 0, return: hotel.return ? 1 : 0 }, null, R.log);
-        R.updateReservation(db, rid, { extras: withHotelExtra(db, R.getReservation(db, rid).extras, h) }, null);
+        const h = saveHotel(db, rid, { ...hotel, zone, deliver: delivers ? 1 : 0, return: hotel.return ? 1 : 0 }, null, R.log);
+        R.updateReservation(db, rid, { extras: withHotelExtra(db, R.getReservation(db, rid).extras, h, str(b.category, 20)) }, null);
       } catch {
         // la reserva ya entró: los datos del hotel los completa la agencia
       }

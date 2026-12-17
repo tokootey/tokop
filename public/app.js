@@ -780,7 +780,9 @@ on(/^\/panel$/, async (view) => {
   const hour = now.getHours();
   const hello = hour < 13 ? L('Buen día', 'Good morning') : hour < 20 ? L('Buenas tardes', 'Good afternoon') : L('Buenas noches', 'Good evening');
   const out = [...d.late_pickups, ...d.pickups_today];
-  const back = [...d.overdue, ...d.returns_today];
+  // Ajuste overdue_column: los que no devolvieron a tiempo van en su columna.
+  const apart = settingOn('overdue_column');
+  const back = apart ? d.returns_today.filter((r) => !d.overdue.some((x) => x.id === r.id)) : [...d.overdue, ...d.returns_today];
   const tomorrow = d.tomorrow || { pickups: 0, returns: 0 };
   view.innerHTML = `
     <div class="hoy-head">
@@ -807,9 +809,10 @@ on(/^\/panel$/, async (view) => {
         : ''
     }
     ${d.pending.length ? `<div class="hoy-col"><h2>Para confirmar <span class="count">${d.pending_confirmation}</span></h2><div class="hoy-pending">${d.pending.map(pend).join('')}</div></div>` : ''}
-    <div class="hoy-cols">
+    <div class="hoy-cols${apart ? ' three' : ''}">
       ${column('Salen hoy', 'M5 12h14M13 6l6 6-6 6', 'var(--primary)', out, 'out', 'Hoy no sale ningún auto.')}
       ${column('Vuelven hoy', 'M19 12H5M11 6l-6 6 6 6', '#c2410c', back, 'back', 'Hoy no vuelve ningún auto.')}
+      ${apart ? column('Morosos', 'M12 3.5l9.5 16.5h-19zM12 10v4.5M12 17.5h.01', '#b91c1c', d.overdue, 'late', 'Nadie está atrasado con la devolución.') : ''}
     </div>
     ${
       (d.open_contracts || []).length
@@ -1216,7 +1219,7 @@ const RES_FILTERS = [
 ];
 on(/^\/reservas$/, async (view) => {
   view.innerHTML = `
-    <div class="page-head"><h1>Reservas</h1></div>
+    <div class="page-head"><h1>Reservas</h1>${excelButton()}</div>
     <form class="toolbar" id="res-filter">
       <label>Buscar<input name="q" placeholder="Código, cliente, documento, placa…"/></label>
       <input type="hidden" name="status" value=""/>
@@ -1229,7 +1232,7 @@ on(/^\/reservas$/, async (view) => {
       </div></details>
     </form>
     <div class="table-wrap" id="res-table"></div>`;
-  const load = async () => {
+  const query = () => {
     const f = formData($('#res-filter'));
     const qs = new URLSearchParams();
     if (f.q) qs.set('q', f.q);
@@ -1239,7 +1242,10 @@ on(/^\/reservas$/, async (view) => {
     if (f.from) qs.set('from', f.from);
     if (f.to) qs.set('to', f.to);
     if (state.branch) qs.set('branch', state.branch);
-    const rows = await GET(`/reservations?${qs}`);
+    return qs;
+  };
+  const load = async () => {
+    const rows = await GET(`/reservations?${query()}`);
     $('#res-table').innerHTML = rows.length
       ? `<table><thead><tr><th>Código</th><th>Cliente</th><th>Retiro</th><th>Devolución</th><th>Cat.</th><th>Vehículo</th><th>Estado</th><th class="right">Total</th></tr></thead><tbody>
         ${rows
@@ -1257,6 +1263,15 @@ on(/^\/reservas$/, async (view) => {
           .join('')}</tbody></table>`
       : '<div class="card muted">No hay reservas con esos filtros.</div>';
   };
+  $('[data-excel]', view)?.addEventListener('click', async () => {
+    const rows = await run(() => GET(`/reservations?${query()}&limit=2000`));
+    if (rows.length === 2000) toast('Son muchas: se bajaron las 2000 más nuevas. Filtrá por fechas para las demás.', true);
+    downloadList(
+      'reservas-y-contratos',
+      ['Reserva', 'Contrato', 'Cliente', 'Teléfono', 'Retiro', 'Lugar de retiro', 'Devolución', 'Lugar de devolución', 'Días', 'Categoría', 'Placa', 'Estado', 'Total de la reserva'],
+      rows.map((r) => [r.code, r.contract_number, r.customer_name, plainPhone(r.customer_phone), fmtDT(r.pickup_at), r.pickup_branch_name, fmtDT(r.return_at), r.return_branch_name, r.days, r.category_name, r.vehicle_plate, STATUS_LABEL[r.status] || r.status, r.total]),
+    );
+  });
   $('#res-filter').addEventListener('submit', (e) => {
     e.preventDefault();
     run(load);
@@ -1285,6 +1300,20 @@ async function downloadCsv(path, filename) {
   if (!res.ok) throw new Error('No se pudo armar la planilla');
   downloadBlob(await res.blob(), filename);
 }
+/** Baja a Excel lo que está en la lista (ajuste excel_lists). Los números van con la coma o el punto de la compu. */
+function downloadList(name, headers, rows, when = ymd(new Date())) {
+  const comma = (1.1).toLocaleString().includes(',');
+  const cell = (v) => {
+    let s = v === null || v === undefined ? '' : typeof v === 'number' && comma ? String(v).replace('.', ',') : String(v);
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`; // un texto que empieza como fórmula no se ejecuta en Excel
+    return /["\r\n,;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const text = [headers, ...rows].map((r) => r.map(cell).join(comma ? ';' : ',')).join('\r\n');
+  downloadBlob(new Blob(['\ufeff', text, '\r\n'], { type: 'text/csv;charset=utf-8' }), `${name}-${when}.csv`);
+}
+const plainPhone = (p) => String(p || '').replace(/^\+/, ''); // sin el + adelante: Excel lo toma como una cuenta
+const excelButton = () => (settingOn('excel_lists') ? '<button class="btn" type="button" data-excel>Descargar Excel</button>' : '');
+
 on(/^\/alquileres$/, async (view) => {
   const rows = await GET(`/rentals/active${branchQS()}`);
   const branch = state.branch && state.branches.find((b) => String(b.id) === String(state.branch));
@@ -1470,7 +1499,7 @@ on(/^\/facturas$/, async (view) => {
     }
     const opts = (list, cur) => list.map(([v, t]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${t}</option>`).join('');
     view.innerHTML = `
-      <div class="page-head"><h1>Facturas del mes</h1></div>
+      <div class="page-head"><h1>Facturas del mes</h1>${f.rows.length ? excelButton() : ''}</div>
       <div class="toolbar"><label>Mes<input type="month" id="inv-month" value="${month}" max="${ymd(new Date()).slice(0, 7)}"/></label>${
         settingOn('invoice_filters')
           ? `<label>Estado<select id="inv-only">${opts([['', 'Todas'], ['cerrada', 'Cerradas'], ['pendiente', 'Pendientes de cierre']], only)}</select></label>
@@ -1493,6 +1522,14 @@ on(/^\/facturas$/, async (view) => {
           : `<div class="card muted">${only ? 'No hay facturas en ese estado en el mes.' : 'No hay autos devueltos en ese mes.'}</div>`
       }
       <p class="muted">Entra cada contrato en el mes en que se devolvió el auto. El total incluye los cargos de la devolución y los cargos sueltos.</p>`;
+    $('[data-excel]', view)?.addEventListener('click', () =>
+      downloadList(
+        'facturas',
+        ['Devolución', 'Factura', 'Reserva', 'Cliente', 'Placa', 'Estado', 'Total', 'Cobrado', 'Saldo'],
+        f.rows.map((x) => [fmtDT(x.in_at), x.number, x.code, x.customer_name, x.plate, x.closed_at ? 'Cerrada' : 'Pendiente de cierre', x.total, x.paid, x.pending]),
+        month,
+      ),
+    );
     $('#inv-month').addEventListener('change', (e) => {
       month = e.target.value || month;
       run(load);
@@ -1533,7 +1570,7 @@ on(/^\/caja$/, async (view) => {
             .join('')}</tbody></table></div>`
           : `<div class="card muted">No hay movimientos de caja ${oneDay ? 'ese día' : 'en esas fechas'}.</div>`
       }
-      <p class="muted">La garantía en efectivo suma a la caja y su devolución resta. La garantía con tarjeta no entra: es una preautorización. Los gastos no están en esta lista.</p>`;
+      <p class="muted">${settingOn('split_payments') ? 'Las garantías suman a la caja y su devolución resta. El check-in con tarjeta de crédito no entra: no es plata cobrada.' : 'La garantía en efectivo suma a la caja y su devolución resta. La garantía con tarjeta no entra: es una preautorización.'} Los gastos no están en esta lista.</p>`;
     // Al elegir otro "Desde" queda ese solo día, como siempre; "Hasta" lo estira.
     $('#cash-date').addEventListener('change', (e) => {
       const was = date;
@@ -2004,7 +2041,7 @@ const clientLink = (path, token) => {
   if (co && co.domain) return `https://${co.domain}/${path}${token ? `/${token}` : ''}`;
   return `${location.origin}/${path}${token ? `/${token}` : ''}${co && !co.principal ? `?empresa=${encodeURIComponent(co.slug)}` : ''}`;
 };
-const waText = (r, text) => `https://wa.me/${String(r.customer_phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
+const waText = (r, text) => neutroLink(`https://wa.me/${String(r.customer_phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(text)}`);
 const contractMessage = (r, link) =>
   `${L('Hola', 'Hi')} ${String(r.customer_name || '').split(' ')[0]}! ${L(`Este es el contrato de tu alquiler con ${state.settings.company_name}. Leelo y firmalo desde el celular`, `This is your rental agreement with ${state.settings.company_name}. Read and sign it from your phone`)}: ${link}`;
 // Links de pago de la agencia: primero la reserva; cuando se registra ese pago, la garantía.
@@ -2201,7 +2238,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       <section>
         <h2>¿Quién lo alquila?</h2>
         <div style="display:flex;flex-direction:column;gap:8px">
-          ${settingOn('customer_search') ? '<label class="qr-field">Buscar cliente existente<input type="search" id="qr-find" autocomplete="off" placeholder="Nombre, documento o WhatsApp" aria-controls="qr-found"></label><div class="cars" id="qr-found" role="status"></div>' : ''}
+          ${settingOn('customer_search') ? '<label class="qr-field">Buscar cliente existente<input type="search" id="qr-find" autocomplete="off" placeholder="Nombre o documento" aria-controls="qr-found"></label><div class="cars" id="qr-found" role="status"></div>' : ''}
           <label class="qr-field">Documento (${state.settings.country === 'AR' ? 'DNI, pasaporte o CUIT' : 'cédula, pasaporte o RUC'})${proOn() ? ' <span class="req">*</span>' : ''}<input name="doc" autocomplete="off" maxlength="40" aria-describedby="err-doc qr-known"></label>
           <p class="field-error hidden" data-err="doc" id="err-doc"></p>
           <p class="muted hidden" id="qr-known" role="status"></p>
@@ -2215,6 +2252,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
         <div class="sum"><span class="muted" id="qr-what">Elegí un auto</span><b id="qr-sum"></b></div>
         <button class="btn ok big" type="submit" data-send="1">${WA_ICON}Guardar y mandar por WhatsApp</button>
         <button class="btn link" type="submit">Guardar sin mandar</button>
+        ${settingOn('quote_pdf') ? '<button class="btn" type="button" id="qr-quote">Cotización en PDF</button>' : ''}
       </div>
     </form>`;
   const form = $('#qr', view);
@@ -2335,7 +2373,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       setKnown(c);
     }));
   };
-  // Ajuste customer_search: buscar al cliente ya cargado por nombre, documento o WhatsApp, sin pasar por "Más opciones".
+  // Ajuste customer_search: buscar al cliente ya cargado por nombre o documento, sin pasar por "Más opciones".
   const find = $('#qr-find', form);
   if (find) {
     const box = $('#qr-found', form);
@@ -2346,7 +2384,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       const q = find.value.trim();
       if (q.length < 2) return (box.innerHTML = '');
       t = setTimeout(async () => {
-        const got = (await GET(`/customers?q=${encodeURIComponent(q)}`).catch(() => [])).slice(0, 8);
+        const got = (await GET(`/customers?by=full_name,doc_number&q=${encodeURIComponent(q)}`).catch(() => [])).slice(0, 8);
         if (q !== find.value.trim()) return; // ya se escribió otra cosa
         rows = got;
         box.innerHTML = rows.length
@@ -2369,6 +2407,40 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       find.value = box.innerHTML = '';
     });
   }
+  $('#qr-quote', form)?.addEventListener('click', async () => {
+    const c = cars.find((x) => x.id === sel.vehicle);
+    showErr('car', c ? '' : 'Elegí un auto de la lista.');
+    if (!c) return $('[data-err="car"]', form).scrollIntoView({ block: 'center', behavior: 'smooth' });
+    await lookup();
+    const branch = sel.hotel ? (form.branch ? Number(form.branch.value) : branches[0] && branches[0].id) : Number(form.place.value);
+    const fee = sel.hotel && state.extras.find((x) => String(x.code).toUpperCase() === 'HOTEL' && x.active && x.price > 0);
+    const q = await run(() =>
+      POST('/quote', {
+        customer_id: known ? known.id : undefined,
+        category_id: c.category_id,
+        vehicle_id: byCat ? null : c.id,
+        pickup_branch_id: branch || null,
+        return_branch_id: branch || null,
+        pickup_at: localISO(from),
+        return_at: localISO(to),
+        extras: [...(form.insurance ? [{ extra_id: Number(form.insurance.value), quantity: 1 }] : []), ...pickedSurcharges(form), ...(fee ? [{ extra_id: fee.id, quantity: 1 }] : [])],
+        discount_amount: discount(),
+      }),
+    );
+    const total = agreed() !== null ? agreed() : q.total;
+    sendQuote({
+      customer_name: form.name.value.trim(),
+      customer_phone: form.phone.value.trim(),
+      customer_email: known ? known.email : '',
+      car: [c.brand, c.model].filter(Boolean).join(' ') || c.category_name,
+      place: form.place.selectedOptions[0].text,
+      pickup_at: localISO(from),
+      return_at: localISO(to),
+      days: q.days,
+      total,
+      pricing: agreed() !== null ? { ...q, source: 'acordado', calculated_total: q.total, total } : q,
+    });
+  });
   form.addEventListener('input', (e) => ['discount', 'agreed'].includes(e.target.name) && summary());
   form.addEventListener('change', (e) => {
     if (e.target.name === 'insurance' || e.target.dataset.rec) return summary();
@@ -2470,7 +2542,7 @@ on(/^\/mas$/, async (view) => {
       ${tile('#/alquileres', 'Alquileres activos', 'Los autos que están en la calle, con planilla para Excel', ICON.list, 'green')}
       ${tile('#/caja', 'Caja diaria', 'Los cobros del día o entre dos fechas, por cuenta, con su PDF', ICON.money, 'green')}
       ${seesReceivables() ? tile('#/cobrar', 'Cuentas por cobrar', 'Los contratos con saldo sin cobrar, con planilla para Excel y PDF', ICON.money, 'green') : ''}
-      ${invoiceNaming() ? tile('#/facturas', 'Facturas del mes', 'Los contratos con el auto ya devuelto, con su total, lo cobrado y el saldo', ICON.list, 'green') : ''}
+      ${invoiceNaming() && (admin || !settingOn('billing_admin')) ? tile('#/facturas', 'Facturas del mes', 'Los contratos con el auto ya devuelto, con su total, lo cobrado y el saldo', ICON.list, 'green') : ''}
       ${isContable() ? '' : tile('#/reservas/completa', 'Reserva con más opciones', 'Adicionales, descuento, vuelo, otro lugar de devolución', ICON.plus)}
       ${tile('#/clientes', 'Clientes', 'Datos, licencia y sus reservas', ICON.user)}
       ${tile('#/flota?estado=mantenimiento', 'Taller', 'Autos en el taller: mandar, sacar y su historial', ICON.wrench, 'warm')}
@@ -2671,7 +2743,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         ${
           c.charges && c.charges.lines.length
             ? `<h3 style="margin-top:12px">Cargos adicionales</h3><table class="breakdown"><tbody>${c.charges.lines
-                .map((l) => `<tr><td>${esc(l.concept)}</td><td class="right">${money(l.amount)}</td></tr>`)
+                .map((l, i) => `<tr><td>${esc(l.concept)}</td><td class="right nowrap">${money(l.amount)}${settingOn('contract_fixes') && isAdmin() && !c.closed_at ? ` <button class="btn small no-print" type="button" data-fix-line="${i}">Editar</button> <button class="btn small danger no-print" type="button" data-drop-line="${i}">Quitar</button>` : ''}</td></tr>`)
                 .join('')}<tr class="total"><td>Total final</td><td class="right">${money(c.final_total)}</td></tr></tbody></table>`
             : ''
         }</div>`
@@ -2693,7 +2765,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       ${filesCardHtml(r)}
       </div>
       <div class="col">
-      <div class="card"><h2>Precio</h2>${r.pricing ? breakdownHtml(r.pricing) : money(r.total)}</div>
+      <div class="card"><h2>Precio</h2>${r.pricing ? breakdownHtml(r.pricing) : money(r.total)}${settingOn('contract_fixes') && r.status === 'en_curso' && !r.periods.length && !isContable() ? '<div class="actions no-print"><button class="btn small" type="button" data-act="rate">Corregir tarifa</button></div>' : ''}</div>
       <div class="card">
         <h2>Pagos</h2>
         <dl class="info">
@@ -2701,13 +2773,14 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           <dt>Pagado</dt><dd>${money(r.balance.paid)}</dd>
           <dt>Saldo</dt><dd><b class="${r.balance.pending > 0 ? 'error' : ''}">${money(r.balance.pending)}</b></dd>
           <dt>Garantía retenida</dt><dd>${money(r.balance.deposit_held)} <small class="muted">(sugerida ${money(r.deposit)})</small></dd>
+          ${r.balance.deposit_checkin > 0 ? `<dt>De eso, check-in</dt><dd>${money(r.balance.deposit_checkin)} <small class="muted">(tarjeta de crédito, no entra en la caja)</small></dd>` : ''}
         </dl>
         ${
           r.payments.length || (r.voided_payments || []).length
             ? `<div class="table-scroll"><table class="mini" style="margin-top:12px"><thead><tr><th>Fecha</th><th>Tipo</th><th>Medio</th><th class="right">Importe</th></tr></thead><tbody>${r.payments
                 .map(
                   (p) =>
-                    `<tr><td class="nowrap">${fmtDT(stampLocal(p.created_at)).slice(0, 5)} ${esc(stampLocal(p.created_at).slice(11, 16))}</td><td>${esc(PAYMENT_KINDS[p.kind] || p.kind)}</td><td>${esc(p.method || '')} ${p.reference ? `<small class="muted">${esc(p.reference)}</small>` : ''}${p.notes ? `<br><small class="muted">${esc(p.notes)}</small>` : ''}</td><td class="right">${money(p.amount)}${canVoid(p) ? ` <button class="btn small no-print" type="button" data-void="${p.id}">Anular</button>` : ''}</td></tr>`,
+                    `<tr><td class="nowrap">${fmtDT(stampLocal(p.created_at)).slice(0, 5)} ${esc(stampLocal(p.created_at).slice(11, 16))}</td><td>${esc(PAYMENT_KINDS[p.kind] || p.kind)}${p.checkin === 1 ? ' · check-in' : ''}</td><td>${esc(p.method || '')} ${p.reference ? `<small class="muted">${esc(p.reference)}</small>` : ''}${p.notes ? `<br><small class="muted">${esc(p.notes)}</small>` : ''}</td><td class="right">${money(p.amount)}${canVoid(p) ? ` <button class="btn small no-print" type="button" data-void="${p.id}">Anular</button>` : ''}</td></tr>`,
                 )
                 .join('')}${(r.voided_payments || [])
                 .map(
@@ -2717,7 +2790,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
                 .join('')}</tbody></table></div>`
             : ''
         }
-        <div class="actions no-print" style="margin-top:12px"><button class="btn" data-act="pay">+ Registrar pago / garantía</button>${payToolsOn() && r.balance.deposit_held > 0 ? '<button class="btn" data-act="depositCharge">Descontar de la garantía</button>' : ''}</div>
+        <div class="actions no-print" style="margin-top:12px"><button class="btn" data-act="pay">+ Registrar pago / garantía</button>${payToolsOn() && r.balance.deposit_held - r.balance.deposit_checkin > 0 ? '<button class="btn" data-act="depositCharge">Descontar de la garantía</button>' : ''}</div>
       </div>
       <div class="card"><h2>Historial</h2>
         <ol class="timeline">${r.log
@@ -2918,7 +2991,8 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         `Devolución · ${r.code}`,
         formHtml(
           [
-            { name: 'in_at', label: 'Fecha y hora de devolución', type: 'datetime-local', required: true },
+            // Ajuste return_now: se ve, pero no se cambia (la pone el servidor al guardar).
+            { name: 'in_at', label: 'Fecha y hora de devolución', type: 'datetime-local', required: true, attrs: settingOn('return_now') ? 'readonly' : '' },
             { name: 'return_branch_id', label: 'Sucursal de devolución', type: 'select', options: branchOptions, required: true },
             { name: 'in_km', label: `Km de llegada (salió con ${c.out_km})`, type: 'number', required: true, attrs: `min="${c.out_km}"` },
             { name: 'in_fuel', label: `Combustible (salió con ${c.out_fuel}/8)`, type: 'select', options: FUEL_OPTS, required: true },
@@ -2980,6 +3054,23 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         async (d) => {
           const x = await POST(`/reservations/${r.id}/extend`, d);
           toast(`${x.return_at < r.return_at ? 'Devolución corregida: ahora es' : 'Alquiler extendido hasta'} el ${x.return_at.slice(8, 10)}/${x.return_at.slice(5, 7)} a las ${x.return_at.slice(11, 16)}. Total: ${money(x.total)}`);
+          reload();
+        },
+      ),
+    rate: () =>
+      openModal(
+        `Corregir tarifa · ${r.code}`,
+        `<p class="muted" style="margin-top:0">Son ${plural(r.days, 'día', 'días')} y hoy el total es <b>${money(r.total)}</b>. Completá una de las dos. Con la tarifa por día, el total se calcula de nuevo con el seguro, los adicionales y el impuesto.</p>${formHtml(
+          [
+            { name: 'rate', label: 'Tarifa por día', type: 'number', attrs: 'min="0"' },
+            { name: 'total', label: 'O el precio final, con todo incluido', type: 'number', attrs: 'min="0"' },
+          ],
+          {},
+          'Corregir',
+        )}`,
+        async (d) => {
+          const x = await POST(`/reservations/${r.id}/rate`, d);
+          toast(`Tarifa corregida. Total: ${money(x.total)}`);
           reload();
         },
       ),
@@ -3072,7 +3163,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     depositCharge: () =>
       openModal(
         'Descontar de la garantía',
-        `<p class="muted" style="margin-top:0">Garantía retenida: <b>${money(r.balance.deposit_held)}</b>. Lo que descuentes baja la garantía que queda por devolver.</p>` +
+        `<p class="muted" style="margin-top:0">Garantía retenida: <b>${money(r.balance.deposit_held - r.balance.deposit_checkin)}</b>. Lo que descuentes baja la garantía que queda por devolver.</p>` +
           formHtml(
             [
               { name: 'concept', label: 'Concepto', type: 'select', required: true, options: ['Panapass', 'Golpes o daños', 'Gastos legales', 'Otro'].map((x) => [x, x]) },
@@ -3100,6 +3191,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       ),
     pay: () => {
       const offers = r.discount_offers || [];
+      const split = payToolsOn() && settingOn('split_payments') && !r.periods.length;
       openModal(
         'Registrar movimiento',
         formHtml(
@@ -3121,7 +3213,8 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
               when: () => offers.length > 0,
             },
             { name: 'amount', label: 'Importe', type: 'number', required: true },
-            { name: 'deposit_part', label: 'De ese importe, es garantía (si pagó alquiler y garantía juntos)', type: 'number', when: () => payToolsOn() },
+            { name: 'deposit_part', label: 'De ese importe, es garantía (si pagó alquiler y garantía juntos)', type: 'number', when: () => payToolsOn() && !split },
+            { name: 'checkin', label: 'Es un check-in con tarjeta de crédito (queda como garantía aparte y no entra en la caja)', type: 'checkbox', full: true, when: () => split },
             { name: 'reference', label: 'Referencia / comprobante' },
             { name: 'notes', label: 'Notas (por ejemplo: pagó $30.000 y $20.000 en una batería)', type: 'textarea', full: true },
           ],
@@ -3153,6 +3246,28 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         note.textContent = on ? `Con PayPal se suma ${pct}%: cobrale ${money(Number(form.amount.value) * (1 + pct / 100))}` : part ? `Paga una parte: el ${o.pct}% se descuenta sobre lo que paga (${money(Math.round(paid * o.pct) / 100)} de descuento).` : '';
       };
       form.addEventListener('input', show);
+      // Ajuste split_payments: cuánto va al alquiler y cuánto queda de garantía, antes de guardar (lo reparte el servidor).
+      if (split) {
+        const how = document.createElement('p');
+        how.className = 'full notice';
+        how.style.margin = '0';
+        how.setAttribute('role', 'status');
+        form.amount.closest('label').after(how);
+        const showSplit = () => {
+          const amount = Number(form.amount.value) || 0;
+          const rent = Math.min(amount, Math.max(0, r.balance.pending));
+          how.hidden = !amount || form.kind.value !== 'pago';
+          how.textContent = form.checkin.checked ? `Check-in: ${money(amount)} de garantía, sin cobrar el alquiler` : `Se reparte solo: alquiler ${money(rent)}, garantía ${money(amount - rent)}`;
+        };
+        form.addEventListener('input', showSplit);
+        form.addEventListener('change', (e) => {
+          if (e.target.name === 'checkin' && e.target.checked && [...form.method.options].some((o) => o.value === 'tarjeta')) form.method.value = 'tarjeta';
+          // Al devolver, lo retenido puede ser sólo el check-in: ya viene marcado.
+          if (e.target.name === 'kind') form.checkin.checked = e.target.value === 'devolucion_garantia' && r.balance.deposit_checkin > 0 && r.balance.deposit_checkin >= r.balance.deposit_held;
+          showSplit();
+        });
+        showSplit();
+      }
       // Descuento por forma de pago: en efectivo ya viene puesto el del día; al elegir otro, el importe cambia solo.
       if (form.discount) {
         form.discount.options[0].text = 'Sin descuento';
@@ -3564,6 +3679,25 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       });
     }),
   );
+  // Ajuste contract_fixes: los cargos de la devolución, hasta que se cierra el contrato.
+  const saveLine = (i, amount) => PUT(`/reservations/${r.id}/return-charges/${i}`, { concept: c.charges.lines[i].concept, amount });
+  $$('[data-fix-line]', view).forEach((b) =>
+    b.addEventListener('click', () => {
+      const i = Number(b.dataset.fixLine);
+      openModal(`Corregir cargo · ${c.charges.lines[i].concept}`, formHtml([{ name: 'amount', label: 'Importe', type: 'number', required: true }], c.charges.lines[i]), async (d) => {
+        await saveLine(i, d.amount);
+        toast('Cargo corregido');
+        reload();
+      });
+    }),
+  );
+  $$('[data-drop-line]', view).forEach((b) =>
+    b.addEventListener('click', async () => {
+      const i = Number(b.dataset.dropLine);
+      if (!(await confirmModal({ title: 'Quitar cargo', text: `${c.charges.lines[i].concept}: se saca de lo que debe el cliente.`, ok: 'Quitar', danger: true }))) return;
+      run(() => saveLine(i, 0), 'Cargo quitado').then(reload);
+    }),
+  );
   $$('[data-del-charge]', view).forEach((b) =>
     b.addEventListener('click', async () => {
       if (!(await confirmModal({ title: 'Borrar cargo', text: 'Se saca de lo que debe el chofer.', ok: 'Borrar', danger: true }))) return;
@@ -3627,32 +3761,98 @@ function refundPolicyText(s = state.settings) {
   return `Si se cancela con ${full} h o más de anticipación al retiro, se devuelve el 100 % de lo pagado${middle}; con menos de ${partial} h o si el cliente no se presenta, no hay devolución.${s.refund_terms ? ` ${s.refund_terms}` : ''}`;
 }
 
+/** El detalle del precio, renglón por renglón: lo usan el voucher y la cotización. */
+const priceRows = (r, days) => {
+  const q = r.pricing || {};
+  return (
+    agreedRows(r, ' ') ||
+    [
+      q.base !== undefined ? [`Tarifa ${days}${q.per_day ? ` × ${money(q.per_day)}` : ''}`, money(q.base)] : null,
+      q.season_extra ? ['Recargo de temporada', money(q.season_extra)] : null,
+      q.promo_discount ? [`Promoción: ${q.promo.name}`, '−' + money(q.promo_discount)] : null,
+      q.dynamic_extra ? [`Recargo por alta demanda ${q.dynamic_pct}%`, money(q.dynamic_extra)] : null,
+      ...(q.extras || []).map((x) => [`${x.name}${x.quantity > 1 ? ` ×${x.quantity}` : ''}`, money(x.amount)]),
+      q.one_way_fee ? ['Devolución en otro lugar', money(q.one_way_fee)] : null,
+      q.young_driver_fee ? [`Conductor menor de ${q.young_driver_age} años`, money(q.young_driver_fee)] : null,
+      q.after_hours_fee ? ['Fuera de hora', money(q.after_hours_fee)] : null,
+      q.no_deposit_fee ? ['Sin depósito', money(q.no_deposit_fee)] : null,
+      ...(q.branch_fees || []).map((b) => [`Recargo ${b.name}`, money(b.amount)]),
+      q.extra_hours_fee ? [`Horas adicionales (${q.extra_hours})`, money(q.extra_hours_fee)] : null,
+      q.discount ? [`Descuento${q.discount_pct ? ` ${q.discount_pct} %` : ''}`, `−${money(q.discount)}`] : null,
+      ...taxRows(q, ' '),
+    ].filter(Boolean)
+  );
+};
+
+/** Cotización en PDF (ajuste quote_pdf): no guarda la reserva ni aparta el auto. */
+function sendQuote(r) {
+  if (!window.jspdf) return toast('No se pudo cargar el generador de PDF. Recargá la página e intentá de nuevo.', true);
+  const { jsPDF } = window.jspdf;
+  const doc = localizePdf(new jsPDF({ unit: 'mm', format: 'a4' }));
+  const table = (opts) => (typeof window.autoTable === 'function' ? window.autoTable(doc, localizeTable(opts)) : doc.autoTable(localizeTable(opts)));
+  const M = 15;
+  const days = plural(r.days, 'día', 'días');
+  const logo = /^data:image\/(png|jpeg)/.test(state.settings.company_logo || '') ? state.settings.company_logo : null;
+  if (logo) {
+    const p = doc.getImageProperties(logo);
+    const lh = Math.min(16, (p.height / p.width) * 45);
+    doc.addImage(logo, p.fileType, M, 9, (p.width / p.height) * lh, lh);
+  } else doc.setFont('helvetica', 'bold').setFontSize(16).text(state.settings.company_name || '', M, 20);
+  doc.setFont('helvetica', 'bold').setFontSize(12).text('COTIZACIÓN', 210 - M, 19, { align: 'right' });
+  doc.setFont('helvetica', 'normal').setFontSize(10).text(fmtD(ymd(new Date())), 210 - M, 25, { align: 'right' });
+  const base = { theme: 'grid', margin: { left: M, right: M }, styles: { fontSize: 10, cellPadding: 2, lineColor: [200, 200, 200], lineWidth: 0.2, textColor: [17, 17, 17] }, headStyles: { fillColor: [31, 41, 55], textColor: 255 } };
+  table({
+    ...base,
+    startY: 34,
+    columnStyles: { 0: { cellWidth: 45 } },
+    head: [['Alquiler', '']],
+    body: [...(r.customer_name ? [['Cliente', r.customer_name]] : []), ['Vehículo', `${r.car} o similar`], ['Retiro', `${fmtDT(r.pickup_at)} · ${r.place}`], ['Devolución', `${fmtDT(r.return_at)} (${days})`]],
+  });
+  table({
+    ...base,
+    startY: doc.lastAutoTable.finalY + 6,
+    columnStyles: { 1: { halign: 'right', cellWidth: 45 } },
+    head: [['Precio', '']],
+    body: [...priceRows(r, days), [{ content: 'Total', styles: { fontStyle: 'bold' } }, { content: money(r.total), styles: { fontStyle: 'bold' } }], ['Garantía (se devuelve)', money(r.pricing.deposit)]],
+  });
+  doc.setFontSize(9).setTextColor(90).text('Cotización sin reserva: el precio y el auto quedan sujetos a disponibilidad.', M, doc.lastAutoTable.finalY + 8);
+  doc.text([state.settings.company_name, state.settings.company_phone, state.settings.company_email].filter(Boolean).join(' · '), M, 288);
+  const file = new File([doc.output('blob')], `cotizacion-${ymd(new Date())}.pdf`, { type: 'application/pdf' });
+  const text = [
+    `${L('Hola', 'Hi')}${r.customer_name ? ` ${r.customer_name.split(' ')[0]}` : ''}! ${L('Te paso la cotización de', 'Here is your quote from')} ${state.settings.company_name}:`,
+    `${r.car} ${L('o similar', 'or similar')}, ${days}`,
+    `${L('Retiro', 'Pick-up')}: ${fmtDT(r.pickup_at)}, ${r.place}`,
+    `${L('Devolución', 'Return')}: ${fmtDT(r.return_at)}`,
+    `Total: ${money(r.total)}. ${L('Garantía', 'Deposit')}: ${money(r.pricing.deposit)}`,
+  ].join('\n');
+  const phone = r.customer_phone.replace(/\D/g, '');
+  const canShare = navigator.canShare && navigator.canShare({ files: [file] });
+  openModal(
+    'Cotización en PDF',
+    `<p class="muted" style="margin-top:0">No guarda la reserva ni aparta el auto. Total: <b>${money(r.total)}</b>.</p>
+     <div class="stack" style="gap:10px">
+       ${canShare ? '<button class="btn primary" type="button" id="q-share">Compartir el PDF (WhatsApp, email…)</button>' : ''}
+       <button class="btn ${canShare ? '' : 'primary'}" type="button" id="q-pdf">Descargar el PDF</button>
+       <a class="btn" href="https://wa.me/${phone}?text=${encodeURIComponent(text)}" target="_blank" rel="noopener">WhatsApp${phone ? ` a ${esc(r.customer_phone)}` : ' (elegís el contacto)'}</a>
+       <a class="btn" href="mailto:${encodeURIComponent(r.customer_email || '')}?subject=${encodeURIComponent(`${L('Cotización', 'Quote')} · ${state.settings.company_name}`)}&body=${encodeURIComponent(text)}">Email${r.customer_email ? ` a ${esc(r.customer_email)}` : ''}</a>
+     </div>
+     <p class="muted" style="margin-top:8px">Por WhatsApp o email desde la computadora va el mensaje con los datos: para mandar también el PDF, descargalo y adjuntalo.</p>`,
+  );
+  $('#q-pdf').addEventListener('click', () => downloadBlob(file, file.name));
+  $('#q-share')?.addEventListener('click', () => navigator.share({ files: [file], title: L('Cotización', 'Quote'), text }).catch(() => {}));
+}
+
 /** Datos del voucher en texto plano, por secciones: los usan el PDF (contract-pdf.js) y el email. */
 function voucherLines(r) {
   const s = state.settings;
   const d = (v) => (v ? `${String(v).slice(8, 10)}/${String(v).slice(5, 7)}/${String(v).slice(0, 4)}` : '');
   const dt = (v) => (v ? `${d(v)} ${String(v).slice(11, 16)}` : '');
-  const q = r.pricing || {};
   const days = `${r.days} día${r.days === 1 ? '' : 's'}`;
   const vehicle = `Categoría ${r.category_code} · ${r.category_name}${
     r.vehicle_plate ? ` · ${r.vehicle_brand || ''} ${r.vehicle_model || ''} placa ${r.vehicle_plate}`.replace(/\s+/g, ' ') : ' (el auto se asigna al retirar)'
   }`;
   const price = [
-    ...(agreedRows(r, ' ') || [
-    q.base !== undefined ? [`Tarifa ${days}${q.per_day ? ` × ${money(q.per_day)}` : ''}`, money(q.base)] : null,
-    q.season_extra ? ['Recargo de temporada', money(q.season_extra)] : null,
-    q.promo_discount ? [`Promoción: ${q.promo.name}`, '−' + money(q.promo_discount)] : null,
-    q.dynamic_extra ? [`Recargo por alta demanda ${q.dynamic_pct}%`, money(q.dynamic_extra)] : null,
-    ...(q.extras || []).map((x) => [`${x.name}${x.quantity > 1 ? ` ×${x.quantity}` : ''}`, money(x.amount)]),
-    q.one_way_fee ? ['Devolución en otro lugar', money(q.one_way_fee)] : null,
-    q.young_driver_fee ? [`Conductor menor de ${q.young_driver_age} años`, money(q.young_driver_fee)] : null,
-    q.after_hours_fee ? ['Fuera de hora', money(q.after_hours_fee)] : null,
-    q.no_deposit_fee ? ['Sin depósito', money(q.no_deposit_fee)] : null,
-    ...(q.branch_fees || []).map((b) => [`Recargo ${b.name}`, money(b.amount)]),
-    q.extra_hours_fee ? [`Horas adicionales (${q.extra_hours})`, money(q.extra_hours_fee)] : null,
-    q.discount ? [`Descuento${q.discount_pct ? ` ${q.discount_pct} %` : ''}`, `−${money(q.discount)}`] : null,
-    ...taxRows(q, ' '),
-    ]),
+    ...priceRows(r, days),
     ['Total', money(r.balance.due)],
     ['Pagado', money(r.balance.paid)],
     ['Saldo a pagar', money(r.balance.pending)],
@@ -3846,6 +4046,7 @@ const LOG_LABEL = {
   cargo: 'Multa o cargo',
   cargo_borrado: 'Cargo borrado',
   cargo_editado: 'Cargo corregido',
+  tarifa_corregida: 'Tarifa corregida',
   recibido_sin_inspeccion: 'Auto recibido, falta la inspección',
   garantia_descontada: 'Descuento de la garantía',
   pago_anulado: 'Movimiento anulado',
@@ -4313,7 +4514,7 @@ async function openVehiclePapers(v) {
 
 const FUEL_OPTS = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n === 8 ? '8/8 (lleno)' : n === 0 ? '0/8 (vacío)' : `${n}/8`]);
 // Se anulan sólo movimientos de hoy, y no los que anotó el banco (el servidor lo vuelve a controlar).
-const canVoid = (p) => isAdmin() && payToolsOn() && stampLocal(p.created_at).slice(0, 10) === localISO(new Date()).slice(0, 10) && !/^neopayment /.test(p.reference || '');
+const canVoid = (p) => (isAdmin() || (settingOn('staff_void') && state.user?.role === 'operador')) && payToolsOn() && stampLocal(p.created_at).slice(0, 10) === localISO(new Date()).slice(0, 10) && !/^neopayment /.test(p.reference || '');
 const PAYMENT_KINDS = { pago: 'Pago', devolucion: 'Devolución de dinero', garantia: 'Garantía (depósito)', devolucion_garantia: 'Devolución de garantía', recargo: 'Recargo PayPal' };
 
 /**
@@ -4356,7 +4557,7 @@ function rentalCardHtml(r) {
             .map(
               (x) =>
                 `<tr><td>${fmtD(x.date)} · ${esc([kindLabel[x.kind] ?? x.kind, x.description].filter(Boolean).join(' '))}${x.reference ? ` <small class="muted">${esc(x.reference)}</small>` : ''}</td>
-                <td class="right nowrap">${money(x.amount)}${isAdmin() && x.kind !== 'descuento' && settingOn('driver_charges') && !(r.contract && r.contract.closed_at) ? ` <button class="btn small no-print" type="button" data-edit-charge="${x.id}">Corregir</button>` : ''}${isAdmin() ? ` <button class="btn small danger no-print" type="button" data-del-charge="${x.id}" aria-label="Borrar cargo">×</button>` : ''}</td></tr>`,
+                <td class="right nowrap">${money(x.amount)}${isAdmin() && x.kind !== 'descuento' && (settingOn('driver_charges') || settingOn('contract_fixes')) && !(r.contract && r.contract.closed_at) ? ` <button class="btn small no-print" type="button" data-edit-charge="${x.id}">Corregir</button>` : ''}${isAdmin() ? ` <button class="btn small danger no-print" type="button" data-del-charge="${x.id}" aria-label="Borrar cargo">×</button>` : ''}</td></tr>`,
             )
             .join('')}</tbody></table>`
         : '<p class="muted">Sin multas ni cargos.</p>'
@@ -5195,12 +5396,12 @@ const VEHICLE_FIELDS = [
 /** Pantalla de listado + alta/edición/baja genérica. */
 // rowFilter: qué filas mostrar (p. ej. solo los seguros); defaults: valores que se agregan al crear.
 // summary(rows): una línea arriba de la tabla (p. ej. el total de los gastos que se ven).
-function crudPage({ title, endpoint, fields, columns, searchable, after, before, head, extraActions, onEdit, confirmEdit, canWrite = () => true, canDelete, nav, rowFilter, defaults, summary, limit, searchHint }) {
+function crudPage({ title, endpoint, fields, columns, searchable, after, before, head, extraActions, onEdit, confirmEdit, canWrite = () => true, canDelete, nav, rowFilter, defaults, summary, limit, searchHint, excel }) {
   const mayDelete = () => (canDelete ? canDelete() : canWrite());
   return async (view) => {
     if (before) await before();
     view.innerHTML = `<div class="page-head"><h1>${esc(title)}</h1>${canWrite() ? '<button class="btn primary" data-new>+ Agregar</button>' : ''}</div>
-      ${searchable ? `<div class="toolbar"><input id="crud-q" type="search" placeholder="${esc(searchHint || 'Buscar…')}"/></div>` : ''}
+      ${searchable ? `<div class="toolbar"><input id="crud-q" type="search" placeholder="${esc(searchHint || 'Buscar…')}"/>${excel ? excelButton() : ''}</div>` : ''}
       ${summary ? '<div id="crud-summary"></div>' : ''}<div class="table-wrap" id="crud-table"></div>`;
     if (head) head($('.page-head', view));
     const load = async () => {
@@ -5253,6 +5454,12 @@ function crudPage({ title, endpoint, fields, columns, searchable, after, before,
           load();
         }),
       );
+    if (excel)
+      $('[data-excel]', view)?.addEventListener('click', async () => {
+        const q = $('#crud-q').value.trim();
+        const rows = await run(() => GET(`/${endpoint}${q ? `?q=${encodeURIComponent(q)}` : ''}`)); // todos, no sólo los primeros que se ven
+        downloadList(excel.name, excel.headers, rows.map(excel.row));
+      });
     if (searchable) {
       let t;
       $('#crud-q').addEventListener('input', () => {
@@ -5319,7 +5526,7 @@ on(
     let filter = FLEET_FILTERS.some(([k]) => k === estado) ? estado : '';
     view.innerHTML = `<div class="page-head"><h1>Autos</h1><div class="chips" style="margin:0 0 0 auto" role="group" aria-label="Ver como"><button type="button" class="chip" data-look="cards">Tarjetas</button><button type="button" class="chip" data-look="list">Lista</button></div><button class="btn primary" data-new>${ICON.plus}Agregar auto</button></div>
       <div class="fleet-bar"><input id="fleet-q" type="search" placeholder="Buscar por placa, marca o modelo" aria-label="Buscar auto"/>
-        <div class="chips" id="fleet-chips" role="group" aria-label="Estado"></div></div>
+        <div class="chips" id="fleet-chips" role="group" aria-label="Estado"></div>${excelButton()}</div>
       <div id="fleet"></div>`;
     // Seguro e inspección técnica: rojo si venció, ámbar si vence en 30 días.
     const doc = (label, d) => `<div><dt>${label}</dt><dd class="doc-${d ? dueTone(d) : 'wait'}">${d ? fmtD(d) : '—'}</dd></div>`;
@@ -5387,6 +5594,13 @@ on(
       rows = await GET(`/vehicles${q ? `?q=${encodeURIComponent(q)}${branchQS('&')}` : branchQS()}`);
       paint();
     };
+    $('[data-excel]', view)?.addEventListener('click', () =>
+      downloadList(
+        'autos',
+        ['Placa', 'Marca', 'Modelo', 'Año', 'Color', 'Categoría', 'Sucursal', 'Estado', 'Km', 'Vence el seguro', `Vence ${inspectionWord()}`],
+        (filter ? rows.filter((v) => v.status === filter) : rows).map((v) => [v.plate, v.brand, v.model, v.year, v.color, v.category_name, v.branch_name, STATUS_LABEL[v.status] || v.status, v.km, fmtD(v.insurance_expiry), fmtD(v.vtv_expiry)]),
+      ),
+    );
     $('.page-head', view).addEventListener('click', (e) => {
       const b = e.target.closest('[data-look]');
       if (!b) return;
@@ -5584,6 +5798,11 @@ on(
       confirmModal({ title: 'Cambiar datos del cliente', text: `Vas a cambiar el nombre, el documento o la fecha de nacimiento de ${row.full_name}. Queda así en todas sus reservas.`, ok: 'Cambiar' }),
     searchable: true,
     searchHint: 'Buscar por nombre, documento o teléfono',
+    excel: {
+      name: 'clientes',
+      headers: ['Nombre', 'Tipo de documento', 'Documento', 'Teléfono', 'Email', 'Dirección', 'Nacimiento', 'Licencia', 'Vencimiento de la licencia'],
+      row: (c) => [c.full_name, docTypeOf(c.doc_type), c.doc_number, plainPhone(c.phone), c.email, c.address, fmtD(c.birth_date), c.license_number, fmtD(c.license_expiry)],
+    },
     limit: 100,
     canWrite: () => true,
     canDelete: () => isAdmin(),
@@ -5601,7 +5820,8 @@ on(
       if (b)
         b.addEventListener('click', async () => {
           const rows = await GET(`/reservations?customer_id=${r.id}&limit=50`);
-          openModal(`Reservas de ${r.full_name}`, historyTable(rows));
+          const all = settingOn('customer_total') ? await GET(`/customers/${r.id}/total`) : null;
+          openModal(`Reservas de ${r.full_name}`, `${all ? `<div class="notice">Total generado: <b>${money(all.total)}</b> en ${plural(all.rentals, 'alquiler', 'alquileres')}</div>` : ''}${historyTable(rows)}`);
         });
       tr.querySelector('[data-docs]')?.addEventListener('click', () => openDocuments(r.id, r.full_name));
       tr.querySelector('[data-block]')?.addEventListener('click', () =>
@@ -5781,6 +6001,8 @@ async function surchargesTab(box) {
       { name: 'name', label: 'Nombre del recargo', required: true, full: true, attrs: 'placeholder="Ej.: Entrega fuera de horario"' },
       { name: 'price', label: 'Monto', type: 'number', required: true, default: 0 },
       { name: 'charge_type', label: 'Se cobra', type: 'select', options: [['fijo', 'Por alquiler'], ['dia', 'Por día']], required: true, default: 'fijo' },
+      { name: 'delivery_zone', label: 'Zona de entrega a domicilio en el link de reservas (vacío = no se muestra al cliente)', full: true, attrs: 'placeholder="Ej.: Gamboa"', when: () => state.settings.chat_home === '1' },
+      { name: 'categories', label: 'Solo para estas categorías (códigos separados por coma; vacío = todas)', full: true, attrs: 'placeholder="Ej.: SUV, CAM"', when: () => state.settings.chat_home === '1' },
       { name: 'active', label: 'Activo', type: 'checkbox', default: 1 },
     ],
     columns: [
@@ -6283,6 +6505,7 @@ on(/^\/config$/, async (view) => {
       { name: 'prices_include_tax', label: 'Las tarifas incluyen el impuesto', type: 'checkbox' },
       { name: 'tax_id_label', label: 'Nombre de la identificación fiscal (CUIT, RUT, RFC, NIF…)' },
       { name: 'locale', label: 'Formato de números y fechas', type: 'select', options: LOCALES },
+      { name: 'neutral_spanish', label: 'Español de Panamá: las pantallas y los mensajes al cliente tratan de "tú", y la licencia se pide como "Licencia de conducir / cédula"', type: 'checkbox', full: true, when: () => proOn() },
       { name: 'timezone', label: 'Zona horaria de la agencia (para el día de la caja y los horarios que anota el sistema)', type: 'select', options: [['', 'La del servidor (como siempre)'], ['America/Panama', 'Panamá'], ['America/Argentina/Buenos_Aires', 'Argentina'], ['America/Santiago', 'Chile'], ['America/Montevideo', 'Uruguay'], ['America/Bogota', 'Colombia'], ['America/Lima', 'Perú'], ['America/Mexico_City', 'México (centro)'], ['America/Costa_Rica', 'Costa Rica'], ['America/Santo_Domingo', 'República Dominicana']] },
       { name: 'turnaround_minutes', label: 'Minutos libres entre la devolución de un auto y su próximo alquiler', type: 'number', attrs: 'min="0"' },
       { name: 'dynamic_pricing_rules', label: 'Subir precios según ocupación (ocupación:recargo, por ejemplo 70:10, 90:20)', when: () => !choferesMode() },
@@ -6305,6 +6528,15 @@ on(/^\/config$/, async (view) => {
       { name: 'tax_breakdown', label: 'Reserva, contrato y factura muestran el importe gravable y el impuesto por separado, antes del total', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'agreed_price', label: 'Precio final acordado también al crear la reserva; con precio acordado, el voucher y el contrato muestran un solo renglón con ese precio (sin la tarifa)', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'payment_tools', label: 'Pagos: repartir un cobro entre alquiler y garantía, descontar cargos de la garantía retenida y anular movimientos del día (anular, sólo administradores)', type: 'checkbox', full: true, when: () => !choferesMode() },
+      { name: 'staff_void', label: 'Anular movimientos del día: también los operadores, no sólo el administrador (se pide el motivo y queda quién lo anuló)', type: 'checkbox', full: true, when: () => proOn() && payToolsOn() && !choferesMode() },
+      { name: 'billing_admin', label: 'Facturas del mes: la ve sólo el administrador', type: 'checkbox', full: true, when: () => proOn() && invoiceNaming() && !choferesMode() },
+      { name: 'return_now', label: 'Devolución con la fecha del momento: al recibir el auto la fecha y la hora no se pueden cambiar', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+{ name: 'split_payments', label: 'Un cobro cubre primero el alquiler y lo que sobra queda de garantía. El check-in con tarjeta de crédito se marca aparte y no entra en la caja; las demás garantías sí', type: 'checkbox', full: true, when: () => proOn() && payToolsOn() && !choferesMode() },
+      { name: 'contract_fixes', label: 'Contrato abierto: botón para corregir la tarifa, y el administrador corrige o quita los cargos hasta el cierre', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'overdue_column', label: 'Hoy: columna "Morosos" con los que no devolvieron el auto a tiempo', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'customer_total', label: 'Historial del cliente: total de todo lo que generó', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'quote_pdf', label: '"Nueva reserva": botón para mandar una cotización en PDF sin guardar la reserva', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
+      { name: 'excel_lists', label: 'Botón "Descargar Excel" en Clientes, Autos, Reservas y Facturas del mes', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'reserve_by_category', label: 'En "Nueva reserva" se elige la categoría y no la patente (el auto se asigna después, al entregar)', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'public_branding', label: 'Logo de la agencia y "N.º de reserva" en las páginas que ve el cliente (contrato para firmar y tarjeta) y en la pantalla de la reserva, y logo en el cierre de caja', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'hide_deductible', label: 'No mostrar la franquicia del seguro: la cobertura figura sólo con su nombre en la reserva, los mensajes al cliente y el contrato', type: 'checkbox', full: true, when: () => !choferesMode() },
@@ -6318,7 +6550,7 @@ on(/^\/config$/, async (view) => {
       { name: 'sign_here', label: 'Botón "Firmar en esta pantalla" en la reserva: abre el contrato para que el cliente firme en la tablet o la computadora de la agencia, sin mandarle el link', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'quick_return', label: 'Botón "Recibir sin inspección": el auto se recibe sin km, combustible ni fotos, y la inspección se completa después; el auto queda libre para otro contrato y el anterior sigue abierto', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'fleet_by_branch', label: 'Autos por sucursal: cada usuario sólo ve, asigna y entrega los autos de su propia sucursal (los usuarios sin sucursal ven todos)', type: 'checkbox', full: true, when: () => !choferesMode() },
-      { name: 'customer_search', label: 'Buscador de clientes en la reserva nueva: se busca al cliente ya cargado por nombre, documento o WhatsApp y se completan sus datos', type: 'checkbox', full: true, when: () => !choferesMode() },
+      { name: 'customer_search', label: 'Buscador de clientes en la reserva nueva: se busca al cliente ya cargado por nombre o documento y se completan sus datos', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'inspection_videos', label: 'Videos en la inspección: junto con las fotos de la entrega y la devolución se pueden subir videos cortos (hasta 40 MB cada uno y 4 por reserva)', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'date_typing', label: 'Fechas escritas a mano: en los formularios la fecha se puede tipear como DD/MM/AAAA, además de elegirla en el calendario', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'jurisdiction', label: 'Jurisdicción del contrato (tribunales de...)', full: true },
@@ -6350,6 +6582,7 @@ on(/^\/config$/, async (view) => {
     f.prices_include_tax = f.prices_include_tax ? '1' : '0';
     await run(() => PUT('/settings', f), 'Configuración guardada');
     const modeChanged = f.business_mode !== state.settings.business_mode;
+    if ('neutral_spanish' in f && String(f.neutral_spanish) !== state.settings.neutral_spanish) return location.reload(); // la página sale del servidor con el español elegido
     await loadCatalogs();
     if (modeChanged) route(); // aparecen o se van los campos del modo choferes
   });
@@ -7544,6 +7777,15 @@ async function bookingPage() {
   // Ajuste chat_home: la entrega es a domicilio (no sólo hotel) y se elige en el retiro y en la devolución.
   const home = Boolean(cfg.hotel && cfg.hotel.home);
   const hotelOption = home ? L('Entrega a domicilio (hotel, oficina o residencia)', 'Home delivery (hotel, office or residence)') : L('Hotel (te lo llevamos)', 'Hotel (we bring it to you)');
+  // Zonas con precio propio (recargos con "lugar en el link"); el precio puede cambiar según el auto elegido.
+  const zones = [...new Set(((cfg.hotel && cfg.hotel.zones) || []).map((z) => z.zone))];
+  const hotelFee = (zone = '', cat = '') => {
+    const prices = zone ? cfg.hotel.zones.filter((z) => z.zone === zone && (!cat || !z.categories.length || z.categories.includes(cat.toUpperCase()))).map((z) => z.price) : [cfg.hotel.fee];
+    const [min, max] = [Math.min(...prices), Math.max(...prices)];
+    if (!max) return L('Sin costo extra.', 'No extra cost.');
+    const cost = min === max ? `<b>${money(min)}</b>` : L(`<b>${money(min)}</b> a <b>${money(max)}</b> según el auto`, `<b>${money(min)}</b> to <b>${money(max)}</b> depending on the car`);
+    return L(`La entrega ${home ? 'a domicilio' : 'en hotel'} tiene un costo extra de ${cost}. Ya está sumado al precio.`, `${home ? 'Home' : 'Hotel'} delivery has an extra cost of ${cost}. It is already included in the price.`);
+  };
   const placeSelect = (name, label) =>
     `<label class="qr-field">${label}<select name="${name}">${cfg.branches.map((b) => `<option value="${esc(b.code)}">${esc(b.name)}</option>`).join('')}${cfg.hotel && (home || name === 'branch') ? `<option value="__hotel">${hotelOption}</option>` : ''}</select></label>`;
   const extraPrice = (x) => `${money(x.price)}${x.charge_type === 'fijo' ? '' : ` ${L('por día', 'per day')}`}`;
@@ -7560,7 +7802,8 @@ async function bookingPage() {
         <div class="chips">${QUICK.map(([n, label]) => `<button type="button" class="chip" data-days="${n}">${label}</button>`).join('')}</div>
         ${cfg.branches.length > 1 || cfg.hotel ? `<div class="qr-dates" style="margin-top:8px">${placeSelect('branch', L('Lugar de retiro', 'Pick-up place'))}${placeSelect('return_branch', L('Lugar de devolución', 'Return place'))}</div>` : ''}
         ${cfg.hotel ? `<div class="qr-hotel hidden" id="bk-hotel">
-          ${cfg.hotel.fee ? `<p class="hotel-fee">${ICON.money}<span>${L(`La entrega ${home ? 'a domicilio' : 'en hotel'} tiene un costo extra de <b>${money(cfg.hotel.fee)}</b>. Ya está sumado al precio.`, `${home ? 'Home' : 'Hotel'} delivery has an extra cost of <b>${money(cfg.hotel.fee)}</b>. It is already included in the price.`)}</span></p>` : ''}
+          ${cfg.hotel.fee || zones.length ? `<p class="hotel-fee">${ICON.money}<span id="bk-hotel-fee">${hotelFee()}</span></p>` : ''}
+          ${zones.length ? `<label class="qr-field">${L('¿A qué zona?', 'Which area?')}<select name="h_zone"><option value="">${L('En la ciudad', 'In the city')}</option>${zones.map((z) => `<option value="${esc(z)}">${esc(z)}</option>`).join('')}</select></label>` : ''}
           <p class="muted">${home ? L('Contanos a dónde te llevamos el auto o dónde lo pasamos a buscar.', 'Tell us where to bring the car or where to collect it.') : L('Contanos en qué hotel estás para llevarte el auto.', 'Tell us which hotel you are staying at so we can bring the car.')}</p>
           <div class="qr-hotel-grid">${hotelInputs({}, 'qr-field', home ? HOME_LABELS() : {})}</div>
           ${home ? '' : `<label class="check"><input type="checkbox" name="h_return" checked/> ${L('Devuelvo el auto en el mismo hotel', 'I will return the car at the same hotel')}</label>`}
@@ -7648,6 +7891,10 @@ async function bookingPage() {
   const inHotel = () => Boolean(form.branch && form.branch.value === '__hotel');
   const backHotel = () => (home ? form.return_branch.value === '__hotel' : inHotel() && form.h_return.checked);
   const anyHotel = () => inHotel() || backHotel();
+  const paintFee = () => {
+    const el = $('#bk-hotel-fee', form);
+    if (el) el.innerHTML = hotelFee(form.h_zone && form.h_zone.value, pick || '');
+  };
   // Con hotel el auto sale de la oficina (lo decide el servidor); si lo devuelve en el hotel, vuelve a la misma.
   const places = () => ({
     pickup_branch: inHotel() ? undefined : form.branch ? form.branch.value : cfg.branches[0] && cfg.branches[0].code,
@@ -7655,6 +7902,7 @@ async function bookingPage() {
   });
   const set = () => {
     if (cfg.hotel) $('#bk-hotel', form).classList.toggle('hidden', !anyHotel());
+    paintFee();
     $('#bk-express', form).classList.toggle('hidden', !((inHotel() || cfg.express_places.includes(places().pickup_branch)) && localISO(from) < cfg.express_before));
     form.from.value = localISO(from);
     form.to.value = localISO(to);
@@ -7767,7 +8015,7 @@ async function bookingPage() {
     const mine = ++lastLoad;
     $('#bk-cars', form).classList.add('loading');
     try {
-      const found = (await call('POST', '/quote', { pickup_at: localISO(from), return_at: localISO(to), ...places(), hotel: anyHotel() ? { deliver: inHotel() } : undefined, extras: [...picked], birth_date: form.birth_date.value })).options;
+      const found = (await call('POST', '/quote', { pickup_at: localISO(from), return_at: localISO(to), ...places(), hotel: anyHotel() ? { deliver: inHotel(), zone: form.h_zone ? form.h_zone.value : '' } : undefined, extras: [...picked], birth_date: form.birth_date.value })).options;
       if (mine !== lastLoad) return;
       options = found;
       $('#bk-cars', form).classList.remove('loading');
@@ -7793,6 +8041,7 @@ async function bookingPage() {
     const c = e.target.closest('[data-cat]');
     if (c) {
       pick = c.dataset.cat;
+      paintFee();
       if (fitExtras()) load();
       else paint();
     }
@@ -7802,6 +8051,10 @@ async function bookingPage() {
     if (e.target.name === 'branch' || e.target.name === 'return_branch') {
       set();
       if (e.target.value === '__hotel') form.h_name.focus();
+      return load();
+    }
+    if (e.target.name === 'h_zone') {
+      paintFee();
       return load();
     }
     if (e.target.matches('[data-extra]')) {
@@ -7845,7 +8098,7 @@ async function bookingPage() {
         pickup_at: localISO(from),
         return_at: localISO(to),
         ...places(),
-        hotel: anyHotel() ? { ...hotelFrom(form), deliver: inHotel(), return: backHotel() } : undefined,
+        hotel: anyHotel() ? { ...hotelFrom(form), zone: form.h_zone ? form.h_zone.value : '', deliver: inHotel(), return: backHotel() } : undefined,
         extras: [...picked],
         category: o.code,
         name,
@@ -8218,17 +8471,17 @@ async function docsPage() {
     license_number: [L('Licencia de conducir N°', 'Driver license number'), 'text'],
     license_expiry: [L('Vencimiento de la licencia', 'License expiry date'), 'date'],
   };
-  const PHOTOS = { carnet_frente: L('Licencia de conducir: frente', 'Driver license: front'), carnet_dorso: L('Licencia de conducir: dorso', 'Driver license: back'), dni_frente: L('Cédula o documento', 'ID card'), pasaporte: L('Pasaporte', 'Passport') };
+  const PHOTOS = { ...(d.no_drive ? {} : { carnet_frente: L('Licencia de conducir: frente', 'Driver license: front'), carnet_dorso: L('Licencia de conducir: dorso', 'Driver license: back') }), dni_frente: L('Cédula o documento', 'ID card'), pasaporte: L('Pasaporte', 'Passport') };
   const done = new Set(d.photos);
   const page = publicPage(`<div class="pub-head"><h1>${title}</h1><p>${esc(d.company)} · ${esc(d.code)}</p></div>
     <form class="card stack" id="docs" novalidate>
-      <p>${L(`Hola ${esc(d.name)}. Para entregarte el auto necesitamos estos datos y las fotos de tu licencia y tu documento.`, `Hi ${esc(d.name)}. To hand over the car we need these details and photos of your license and ID.`)}</p>
+      <p>${L(`Hola ${esc(d.name)}. Para entregarte el auto necesitamos estos datos y ${d.no_drive ? 'la foto' : 'las fotos de tu licencia y'} ${d.no_drive ? 'de tu documento' : 'tu documento'}.`, `Hi ${esc(d.name)}. To hand over the car we need these details and ${d.no_drive ? 'a photo of your ID' : 'photos of your license and ID'}.`)}</p>
       ${d.missing.map((f) => `<label class="qr-field">${FIELDS[f][0]}<input name="${f}" type="${FIELDS[f][1]}" maxlength="200" ${f === 'license_number' ? '' : 'required'}></label>`).join('')}
       <h2 style="margin:8px 0 0">${L('Fotos', 'Photos')}</h2>
       ${Object.entries(PHOTOS)
         .map(([k, label]) => `<div class="stack"><input type="file" accept="image/*" data-photo="${k}" hidden/><button class="btn${done.has(k) ? ' ok' : ''}" type="button" data-pick="${k}">${done.has(k) ? '✓ ' : ''}${label}${k.startsWith('carnet') ? ' *' : ''}</button></div>`)
         .join('')}
-      <p class="muted" style="margin:0;font-size:13px">${L('* Obligatorias: la licencia de los dos lados y la cédula o el pasaporte.', '* Required: both sides of your license, and your ID card or passport.')}</p>
+      <p class="muted" style="margin:0;font-size:13px">${d.no_drive ? L('* Obligatoria: la cédula o el pasaporte.', '* Required: your ID card or passport.') : L('* Obligatorias: la licencia de los dos lados y la cédula o el pasaporte.', '* Required: both sides of your license, and your ID card or passport.')}</p>
       <p id="docs-status" class="muted" role="status"></p>
       <button class="btn primary big" type="submit">${L('Enviar mis datos', 'Send my details')}</button>
       ${d.amex_phone ? `<p class="muted" style="margin:0">${L('¿Pagás con American Express? Escribinos al', 'Paying with American Express? Message us at')} <a href="https://wa.me/${esc(d.amex_phone.replace(/\D/g, ''))}">${esc(d.amex_phone)}</a>.</p>` : ''}
@@ -8267,8 +8520,8 @@ async function docsPage() {
       status.textContent = L('Completá todos los datos.', 'Please fill in all the details.');
       return form[empty].focus();
     }
-    if (!done.has('carnet_frente')) return void (status.textContent = L('Falta la foto del frente de tu licencia de conducir.', 'The photo of the front of your driver license is missing.'));
-    if (!done.has('carnet_dorso')) return void (status.textContent = L('Falta la foto del dorso de tu licencia de conducir.', 'The photo of the back of your driver license is missing.'));
+    if (!d.no_drive && !done.has('carnet_frente')) return void (status.textContent = L('Falta la foto del frente de tu licencia de conducir.', 'The photo of the front of your driver license is missing.'));
+    if (!d.no_drive && !done.has('carnet_dorso')) return void (status.textContent = L('Falta la foto del dorso de tu licencia de conducir.', 'The photo of the back of your driver license is missing.'));
     if (!done.has('dni_frente') && !done.has('pasaporte')) return void (status.textContent = L('Falta la foto de tu cédula o de tu pasaporte.', 'The photo of your ID card or passport is missing.'));
     const body = Object.fromEntries(d.missing.map((f) => [f, form[f].value.trim()]));
     const res = await fetch(url + empresaQuery(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

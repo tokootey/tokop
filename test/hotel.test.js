@@ -144,3 +144,39 @@ test('link de reservas: orden de lugares, oficina de salida y devolución a domi
   const r = (await call('GET', `/api/reservations/${id}`)).data;
   assert.deepEqual([r.pickup_branch_name, r.return_branch_name, r.total], ['AAA Aeropuerto', 'Domicilio: Casa', car.total]);
 });
+
+test('link de reservas: entrega a domicilio con precio por zona y por categoría', async () => {
+  for (const [k, v] of [['chat_enabled', '1'], ['chat_hotel', '1'], ['chat_home', '1']]) setSetting(db, k, v);
+  db.prepare("UPDATE extras SET price = 25, active = 1 WHERE code = 'HOTEL'").run();
+  const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+  const range = { pickup_at: `${day(60)}T10:00`, return_at: `${day(62)}T10:00` };
+  const quote = (zone) => call('POST', '/api/public/chat/quote', { ...range, hotel: { deliver: true, zone } }, false);
+  const base = (await quote('')).data.options;
+  const [a, b] = base;
+  assert.ok(a && b, 'hacen falta dos categorías para probar');
+  const add = db.prepare("INSERT INTO extras (code, name, price, charge_type, kind, categories, delivery_zone) VALUES (?, ?, ?, 'fijo', 'recargo', ?, ?)");
+  add.run('Z1', 'Penonomé chico', 200, a.code, 'Penonomé');
+  add.run('Z2', 'Penonomé grande', 250, b.code, 'Penonomé');
+  add.run('Z3', 'Gamboa', 45, null, 'Gamboa');
+
+  const cfg = (await call('GET', '/api/public/chat/config', undefined, false)).data;
+  assert.deepEqual(cfg.hotel.zones.map((z) => [z.zone, z.price]), [['Gamboa', 45], ['Penonomé', 200], ['Penonomé', 250]]);
+  const far = (await quote('Penonomé')).data.options;
+  const total = (list, code) => list.find((o) => o.code === code).total;
+  assert.deepEqual(far.map((o) => o.code).sort(), [a.code, b.code].sort(), 'sin precio para esa zona, el auto no se ofrece');
+  assert.equal(Math.round(total(far, a.code) - a.total), 175, '200 en lugar de los 25 de la ciudad');
+  assert.equal(Math.round(total(far, b.code) - b.total), 225);
+  assert.equal((await quote('Inventada')).status, 400);
+
+  const booked = await call('POST', '/api/public/chat/book', { ...range, category: b.code, name: 'Zoe Zona', phone: '+50761239999', hotel: { name: 'Casa', address: 'Vía 1', zone: 'Penonomé', deliver: true, return: true } }, false);
+  assert.equal(booked.status, 201);
+  const { id } = db.prepare('SELECT id FROM reservations WHERE code = ?').get(booked.data.code);
+  const r = (await call('GET', `/api/reservations/${id}`)).data;
+  assert.deepEqual([r.total, r.hotel.zone, r.pickup_branch_name], [total(far, b.code), 'Penonomé', 'Domicilio: Casa (Penonomé)']);
+
+  const { zone: _zone, ...form } = r.hotel; // el formulario del panel no manda la zona
+  const same = (await call('POST', `/api/reservations/${id}/hotel`, { ...form, notes: 'portón' })).data;
+  assert.deepEqual([same.total, same.hotel.zone], [r.total, 'Penonomé'], 'editar los datos no cambia la zona ni el precio');
+  const none = (await call('POST', `/api/reservations/${id}/hotel`, { deliver: false, return: false })).data;
+  assert.equal(Math.round(r.total - none.total), 250, 'sin entrega se saca el recargo de la zona');
+});

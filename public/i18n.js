@@ -19,8 +19,11 @@ const LANG = (() => {
   }
 })();
 
+/** Español de Panamá (neutro.js): el servidor marca la página de la agencia que tiene el ajuste. */
+const NEUTRAL = LANG === 'es' && typeof document !== 'undefined' && document.documentElement.hasAttribute('data-neutro');
+
 /** Texto según el idioma, para las pocas frases que se arman distinto en cada idioma. */
-const L = (es, en) => (LANG === 'en' ? en : es);
+const L = (es, en) => (LANG === 'en' ? en : NEUTRAL ? neutro(es) : es);
 
 const EN = {
   // --- Ingreso, menú y cosas generales ---
@@ -1439,6 +1442,7 @@ const ALL_RE = fragmentRe(FRAGMENTS);
  * `words`: también reemplaza palabras sueltas dentro del texto (ver trDoc).
  */
 function tr(text, words = false) {
+  if (NEUTRAL && typeof text === 'string') return neutro(text);
   if (LANG !== 'en' || typeof text !== 'string' || !/[a-záéíóúñ]/i.test(text)) return text;
   const k = norm(text);
   const lead = text.match(/^\s*/)[0];
@@ -1463,7 +1467,7 @@ const SKIP = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'INPUT', 'PRE', 'CODE']);
 const done = new WeakMap();
 /** `words`: como en tr(); lo usa el contrato impreso. */
 function translateTree(root, words = false) {
-  if (LANG !== 'en' || !root) return;
+  if ((LANG !== 'en' && !NEUTRAL) || !root) return;
   const doc = root.ownerDocument || root;
   if (root.nodeType === 3) return translateText(root, words);
   if (root.nodeType !== 1 && root.nodeType !== 9 && root.nodeType !== 11) return;
@@ -1478,9 +1482,13 @@ function translateTree(root, words = false) {
           if (t !== v) n.setAttribute(a, t);
         }
       }
+      // El texto de los links de WhatsApp y de email también lo lee el cliente.
+      if (NEUTRAL && n.nodeName === 'A' && /^(https:\/\/wa\.me|mailto:)/.test(n.getAttribute('href') || '')) n.href = neutroLink(n.getAttribute('href'));
     }
   }
 }
+/** Pasa a español de Panamá lo que lleva escrito un link de WhatsApp o de email. */
+const neutroLink = (href) => (NEUTRAL ? href.replace(/([?&](?:text|subject|body)=)([^&]*)/g, (_m, k, v) => k + encodeURIComponent(neutro(decodeURIComponent(v)))) : href);
 function translateText(node, words = false) {
   const p = node.parentNode;
   if (!p || SKIP.has(p.nodeName) || (p.closest && p.closest('[data-notr],[contenteditable]')) || done.get(node) === node.data) return;
@@ -1514,7 +1522,7 @@ if (typeof document !== 'undefined') {
   document.documentElement.lang = LANG;
   const start = () => {
     for (const el of [document.getElementById('login-form'), document.querySelector('.user-box .acct-menu') || document.querySelector('.user-box')]) if (el) el.appendChild(languageSwitch());
-    if (LANG !== 'en') return;
+    if (LANG !== 'en' && !NEUTRAL) return;
     document.title = tr(document.title);
     translateTree(document.body);
     new MutationObserver((list) => {

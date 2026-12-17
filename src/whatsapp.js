@@ -2,6 +2,7 @@
 
 const { getSettings } = require('./db');
 const { fail } = require('./util');
+const { neutro } = require('../public/neutro');
 
 /** ¿La agencia conectó su WhatsApp? Por Callbell (con su clave) o por la Cloud API de Meta. Sin esto, los mensajes salen con el link wa.me de siempre. */
 const configured = (s) => Boolean(s.callbell_token || (s.wa_phone_id && s.wa_token && s.wa_template));
@@ -14,6 +15,7 @@ const configured = (s) => Boolean(s.callbell_token || (s.wa_phone_id && s.wa_tok
  */
 async function send(db, phone, text) {
   const s = getSettings(db);
+  if (s.neutral_spanish === '1') text = neutro(text || '');
   if (!configured(s)) fail(400, 'WhatsApp no está conectado');
   const to = String(phone || '').replace(/\D/g, '');
   if (to.length < 8) fail(400, 'El cliente no tiene un WhatsApp válido');
