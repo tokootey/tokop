@@ -654,6 +654,10 @@ const CUSTOMER_REQUIRED = [
 const otherShiftOut = (db, vehicleId, reservationId) =>
   db.prepare("SELECT id FROM reservations WHERE vehicle_id = ? AND id <> ? AND status = 'en_curso' AND shift IS NOT NULL").get(vehicleId, reservationId);
 
+/** Ajuste quick_delivery (solo choferes): se puede largar sin esos datos ni las fotos de la entrega. Las de la devolución se piden igual. */
+const QUICK_OPTIONAL = ['address', 'birth_date'];
+const quickDelivery = (settings) => choferes.isChoferes(settings) && settings.quick_delivery === '1';
+
 function checkoutCheck(db, r, input, userId) {
   if (!['pendiente', 'confirmada'].includes(r.status)) fail(409, 'La reserva no está en condiciones de ser entregada');
   const vehicleId = Number(input.vehicle_id || r.vehicle_id);
@@ -667,7 +671,8 @@ function checkoutCheck(db, r, input, userId) {
   const customer = db.prepare('SELECT * FROM customers WHERE id = ?').get(r.customer_id);
   // Si el cliente no maneja, su licencia no se pide: se pide la de un conductor.
   const noDrive = Boolean(r.customer_no_drive);
-  const missing = CUSTOMER_REQUIRED.filter(([f]) => !(noDrive && f === 'license_expiry') && !String(customer[f] || '').trim()).map(([, label]) => label);
+  const quick = quickDelivery(getSettings(db));
+  const missing = CUSTOMER_REQUIRED.filter(([f]) => !(noDrive && f === 'license_expiry') && !(quick && QUICK_OPTIONAL.includes(f)) && !String(customer[f] || '').trim()).map(([, label]) => label);
   if (missing.length) fail(400, `Completá los datos del cliente antes de entregar. Falta: ${missing.join(', ')}`);
   if (!noDrive && customer.license_expiry && customer.license_expiry < r.return_at.slice(0, 10)) {
     fail(400, 'La licencia del cliente vence antes de la devolución');
@@ -718,6 +723,7 @@ function checkout(db, id, input, userId) {
  * El km y el combustible los exige el formulario.
  */
 function requireHandover(db, id, stage) {
+  if (stage === 'entrega' && quickDelivery(getSettings(db))) return;
   const { n } = db.prepare("SELECT COUNT(*) AS n FROM reservation_files WHERE reservation_id = ? AND stage = ? AND mime LIKE 'image/%'").get(Number(id), stage);
   if (!n) fail(400, `Faltan las fotos del auto: subí al menos una de la ${stage === 'entrega' ? 'entrega' : 'devolución'}`);
 }
