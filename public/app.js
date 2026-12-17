@@ -6436,6 +6436,7 @@ on(/^\/cotizador$/, async (view) => {
           <label>Identificador del número (Phone number ID)<input name="wa_phone_id" inputmode="numeric" value="${esc(d.whatsapp.phone_id)}"/></label>
           <label>Token de acceso<input name="wa_token" type="password" autocomplete="off" placeholder="${d.whatsapp.has_token ? 'Cargado. Dejalo vacío para no cambiarlo' : 'EAAG…'}"/></label>
           <label>Nombre de la plantilla<input name="wa_template" value="${esc(d.whatsapp.template)}" placeholder="floty_aviso"/></label>
+          <label>Plantilla de cobro (opcional: nombre y estado de cuenta)<input name="wa_template_cobro" value="${esc(d.whatsapp.template_cobro || '')}" placeholder="estado_cuenta"/></label>
           <label>Idioma de la plantilla<input name="wa_template_lang" value="${esc(d.whatsapp.lang || 'es')}"/></label>
           <label class="check"><input type="checkbox" name="reminder_auto" ${d.whatsapp.reminder_auto ? 'checked' : ''}/> Mandarle solo al cliente un recordatorio 12 horas antes de la entrega</label>
           <small class="muted">Sin WhatsApp conectado, los recordatorios aparecen en Hoy para mandarlos con un toque.</small>

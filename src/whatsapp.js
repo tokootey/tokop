@@ -12,8 +12,10 @@ const configured = (s) => Boolean(s.callbell_token || (s.wa_phone_id && s.wa_tok
  * Meta no deja mandar texto libre a quien no escribió en las últimas 24 h: por eso va siempre por plantilla.
  * Con Callbell sale por la cuenta de la agencia: con plantilla si la tiene cargada; sin plantilla va el texto tal cual
  * (sirve para canales por QR o dentro de las 24 h).
+ * `cobro` = [nombre, estado de cuenta]: si la agencia cargó la plantilla de cobro (wa_template_cobro), sale por esa,
+ * que tiene el texto fijo y las dos variables (Meta la acepta como de utilidad; una sola variable libre la pasa a marketing).
  */
-async function send(db, phone, text) {
+async function send(db, phone, text, cobro) {
   const s = getSettings(db);
   if (s.neutral_spanish === '1') text = neutro(text || '');
   if (!configured(s)) fail(400, 'WhatsApp no está conectado');
@@ -21,7 +23,9 @@ async function send(db, phone, text) {
   if (to.length < 8) fail(400, 'El cliente no tiene un WhatsApp válido');
   const callbell = Boolean(s.callbell_token);
   // Meta rechaza variables de plantilla con saltos de línea o tabulaciones.
-  const body = callbell && !s.callbell_template ? String(text || '').trim().slice(0, 4000) : String(text || '').replace(/\s*\n\s*/g, ' · ').replace(/\s+/g, ' ').trim().slice(0, 900);
+  const flat = (t) => String(t || '').replace(/\s*\n\s*/g, ' · ').replace(/\s+/g, ' ').trim().slice(0, 900);
+  const vars = !callbell && s.wa_template_cobro && cobro ? cobro.map(flat) : null;
+  const body = callbell && !s.callbell_template ? String(text || '').trim().slice(0, 4000) : flat(text);
   if (!body) fail(400, 'Falta el mensaje');
   const url = callbell ? 'https://api.callbell.eu/v1/messages/send' : `https://graph.facebook.com/v21.0/${encodeURIComponent(s.wa_phone_id)}/messages`;
   const payload = callbell
@@ -38,7 +42,11 @@ async function send(db, phone, text) {
         messaging_product: 'whatsapp',
         to,
         type: 'template',
-        template: { name: s.wa_template, language: { code: s.wa_template_lang || 'es' }, components: [{ type: 'body', parameters: [{ type: 'text', text: body }] }] },
+        template: {
+          name: vars ? s.wa_template_cobro : s.wa_template,
+          language: { code: s.wa_template_lang || 'es' },
+          components: [{ type: 'body', parameters: (vars || [body]).map((t) => ({ type: 'text', text: t || '-' })) }],
+        },
       };
   let res;
   try {

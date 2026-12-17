@@ -671,6 +671,7 @@ const DEFAULT_SETTINGS = {
   wa_phone_id: '',
   wa_token: '',
   wa_template: '',
+  wa_template_cobro: '',
   wa_template_lang: 'es',
   // WhatsApp por Callbell (src/whatsapp.js): con la clave, los mensajes salen por la cuenta de Callbell de la agencia. Lo carga sólo el dueño de Floty.
   callbell_token: '',

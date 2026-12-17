@@ -50,8 +50,11 @@ function balanceLines(r, s, now) {
 
 const linkUrl = (address, slug, token) => `${address}/pagos/${token}${slug ? `?empresa=${encodeURIComponent(slug)}` : ''}`;
 
+const firstName = (r) => String(r.customer_name || '').split(' ')[0];
+const linkLines = (r, s, url, now) => [...balanceLines(r, s, now), `Pagá y subí el comprobante acá: ${url}`];
+
 function linkText(r, s, url, now) {
-  return [`Hola ${String(r.customer_name || '').split(' ')[0]}!`, ...balanceLines(r, s, now), `Pagá y subí el comprobante acá: ${url}`, s.company_name || null].filter(Boolean).join('\n');
+  return [`Hola ${firstName(r)}!`, ...linkLines(r, s, url, now), s.company_name || null].filter(Boolean).join('\n');
 }
 
 const log = (db, id, action, detail) => db.prepare('INSERT INTO reservation_log (reservation_id, action, detail) VALUES (?, ?, ?)').run(id, action, detail || null);
@@ -77,7 +80,8 @@ async function sendDue(db, { address, slug } = {}, now = nowLocal()) {
     if (dueToday(r, now) <= 0.005) continue;
     db.prepare('UPDATE reservations SET paylink_sent_on = ? WHERE id = ?').run(day, r.id);
     try {
-      await whatsapp.send(db, r.customer_phone, linkText(r, s, linkUrl(address, slug, P.link(db, r.id).pay_token), now));
+      const url = linkUrl(address, slug, P.link(db, r.id).pay_token);
+      await whatsapp.send(db, r.customer_phone, linkText(r, s, url, now), [firstName(r), linkLines(r, s, url, now).join('\n')]);
       log(db, r.id, 'link_pagos_enviado', `Automático: debe ${dueToday(r, now)}`);
       sent += 1;
     } catch (e) {
@@ -93,9 +97,10 @@ async function afterPayment(db, id, amount, now = nowLocal()) {
   if (s.paylink_auto !== '1' || !choferes.isChoferes(s) || !whatsapp.configured(s)) return false;
   const r = R.getReservation(db, id);
   if (!r || r.status !== 'en_curso' || !r.customer_phone) return false;
-  const text = [`Hola ${String(r.customer_name || '').split(' ')[0]}! Recibimos tu pago de ${money(s, amount)}.`, ...balanceLines(r, s, now), s.company_name || null].filter(Boolean).join('\n');
+  const lines = [`Recibimos tu pago de ${money(s, amount)}.`, ...balanceLines(r, s, now)];
+  const text = [`Hola ${firstName(r)}! ${lines[0]}`, ...lines.slice(1), s.company_name || null].filter(Boolean).join('\n');
   try {
-    await whatsapp.send(db, r.customer_phone, text);
+    await whatsapp.send(db, r.customer_phone, text, [firstName(r), lines.join('\n')]);
     log(db, r.id, 'saldo_enviado', `Después del pago de ${amount}`);
     return true;
   } catch (e) {
