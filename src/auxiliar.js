@@ -17,6 +17,7 @@ const ALLOWED = [
   ['GET', /^\/reservations\/\d+\/files$/],
   ['POST', /^\/reservations\/\d+\/files$/],
   ['POST', /^\/reservations\/\d+\/note$/],
+  ['GET', /^\/reservations\/\d+\/chat$/],
   ['GET', /^\/files\/\d+$/],
 ];
 // Funciones en prueba: también manda autos al taller y los saca. Costos no ve ni carga.

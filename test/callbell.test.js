@@ -73,3 +73,32 @@ test('Callbell: lo carga el dueño por agencia y la clave no vuelve al panel', (
   assert.equal(platform.stats(otra).callbell, 0, 'es sólo de esa agencia');
   assert.equal(platform.updateProfile(id, { callbell_token: '-' }).callbell, 0);
 });
+
+test('Callbell: el botón WhatsApp abre el chat del cliente; si no está lo agrega, y si Callbell falla devuelve null', async () => {
+  const db = openDb(':memory:');
+  assert.equal(await whatsapp.chatUrl(db, '50760000000', 'Ana'), null); // sin Callbell
+  setSetting(db, 'callbell_token', 'clave-de-prueba');
+  const original = global.fetch;
+  const chat = 'https://dash.callbell.eu/chat/abc';
+  const run = async (...answers) => {
+    const calls = [];
+    global.fetch = async (url, opts) => {
+      calls.push(`${opts.method} ${url}`);
+      const [status, data] = answers.shift();
+      return { ok: status < 300, status, json: async () => data };
+    };
+    return { url: await whatsapp.chatUrl(db, '+507 6000-0000', 'Ana'), calls };
+  };
+  try {
+    assert.deepEqual(await run([200, { contact: { conversationHref: chat } }]), { url: chat, calls: ['GET https://api.callbell.eu/v1/contacts/phone/50760000000'] });
+    const made = await run([404, {}], [200, { contact: [{ conversationHref: chat }] }]);
+    assert.equal(made.url, chat);
+    assert.equal(made.calls[1], 'POST https://api.callbell.eu/v1/contacts');
+    const denied = await run([401, { error: 'not authorized' }]);
+    assert.equal(denied.url, null);
+    assert.equal(denied.calls.length, 1);
+    assert.equal((await run([200, { contact: { conversationHref: 'https://otro.com/x' } }], [400, {}])).url, null);
+  } finally {
+    global.fetch = original;
+  }
+});
