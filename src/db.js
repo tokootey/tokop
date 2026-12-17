@@ -258,6 +258,18 @@ CREATE TABLE IF NOT EXISTS customer_files (
   created_by INTEGER,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+-- Papeles de cada auto (póliza, cédula, inspección…): varios por auto.
+CREATE TABLE IF NOT EXISTS vehicle_files (
+  id INTEGER PRIMARY KEY,
+  vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  name TEXT,
+  mime TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  created_by INTEGER,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS ix_vehicle_files ON vehicle_files(vehicle_id);
 -- Cada reserva busca sus pagos y su historial: sin índice se recorre la tabla entera.
 CREATE INDEX IF NOT EXISTS ix_payments_reservation ON payments(reservation_id);
 CREATE INDEX IF NOT EXISTS ix_reservation_log ON reservation_log(reservation_id);

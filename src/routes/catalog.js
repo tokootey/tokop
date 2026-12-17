@@ -6,7 +6,7 @@ const { fail, pick, normDate, nowLocal, fmtLocal, compactDoc, docSql, toCsv, dmy
 
 // Nombres de los tipos de gasto para la planilla (los mismos de la pantalla Gastos, public/app.js).
 const EXPENSE_KINDS = { taller: 'Taller / mecánico', repuestos: 'Repuestos', combustible: 'Combustible', seguro: 'Seguro', patente: 'Impuestos del auto', lavado: 'Lavado', peajes: 'Peajes / Panapass', estacionamiento: 'Estacionamiento', legales: 'Gastos legales', otro: 'Otro' };
-const { removeCustomerDocuments } = require('./files');
+const { removeCustomerDocuments, removeVehicleFiles } = require('./files');
 const { notReceived } = require('../availability');
 const { getSetting, phoneHint, proOn } = require('../db');
 
@@ -266,6 +266,7 @@ function catalogRoutes(db, { uploadsDir } = {}) {
       search: ['plate', 'brand', 'model'],
       dateFields: ['insurance_expiry', 'vtv_expiry', 'permit_expiry', 'registration_expiry', 'service_due'],
       adminDelete: true,
+      afterDelete: (id) => uploadsDir && removeVehicleFiles(uploadsDir, id),
       // Con su próximo movimiento (la próxima salida y, si está alquilado, cuándo vuelve) y su trabajo abierto en el taller.
       listSql: `SELECT v.*, c.name AS category_name, c.code AS category_code, b.name AS branch_name,
                   (SELECT MIN(r.pickup_at) FROM reservations r WHERE r.vehicle_id = v.id AND r.status IN ('pendiente','confirmada')) AS next_out,
