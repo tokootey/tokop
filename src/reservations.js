@@ -654,8 +654,7 @@ const CUSTOMER_REQUIRED = [
 const otherShiftOut = (db, vehicleId, reservationId) =>
   db.prepare("SELECT id FROM reservations WHERE vehicle_id = ? AND id <> ? AND status = 'en_curso' AND shift IS NOT NULL").get(vehicleId, reservationId);
 
-/** Ajuste quick_delivery (solo choferes): se puede largar sin esos datos ni las fotos de la entrega. Las de la devolución se piden igual. */
-const QUICK_OPTIONAL = ['address', 'birth_date'];
+/** Ajuste quick_delivery (solo choferes): se larga sin controlar datos del cliente, licencia ni fotos de la entrega. Las de la devolución se piden igual. */
 const quickDelivery = (settings) => choferes.isChoferes(settings) && settings.quick_delivery === '1';
 
 function checkoutCheck(db, r, input, userId) {
@@ -672,12 +671,12 @@ function checkoutCheck(db, r, input, userId) {
   // Si el cliente no maneja, su licencia no se pide: se pide la de un conductor.
   const noDrive = Boolean(r.customer_no_drive);
   const quick = quickDelivery(getSettings(db));
-  const missing = CUSTOMER_REQUIRED.filter(([f]) => !(noDrive && f === 'license_expiry') && !(quick && QUICK_OPTIONAL.includes(f)) && !String(customer[f] || '').trim()).map(([, label]) => label);
+  const missing = quick ? [] : CUSTOMER_REQUIRED.filter(([f]) => !(noDrive && f === 'license_expiry') && !String(customer[f] || '').trim()).map(([, label]) => label);
   if (missing.length) fail(400, `Completá los datos del cliente antes de entregar. Falta: ${missing.join(', ')}`);
-  if (!noDrive && customer.license_expiry && customer.license_expiry < r.return_at.slice(0, 10)) {
+  if (!quick && !noDrive && customer.license_expiry && customer.license_expiry < r.return_at.slice(0, 10)) {
     fail(400, 'La licencia del cliente vence antes de la devolución');
   }
-  if (noDrive && !(r.drivers || []).some((d) => d.license_expiry && d.license_expiry >= r.return_at.slice(0, 10))) {
+  if (!quick && noDrive && !(r.drivers || []).some((d) => d.license_expiry && d.license_expiry >= r.return_at.slice(0, 10))) {
     fail(400, 'El cliente no maneja: cargá un conductor con su licencia vigente en "Titular y conductores"');
   }
 
