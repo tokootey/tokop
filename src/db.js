@@ -628,6 +628,7 @@ const DEFAULT_SETTINGS = {
   payment_tools: '0', // '1': un pago repartido entre alquiler y garantía, descontar cargos de la garantía y anular movimientos del día (sólo administradores)
   reserve_by_category: '0', // '1': en "Nueva reserva" se elige la categoría y no un auto puntual; la reserva queda sin auto y se asigna después
   public_branding: '0', // '1': logo de la agencia y "N.º de reserva" en el contrato para firmar, la página de la tarjeta y la pantalla de la reserva, y logo en el cierre de caja
+  insurance_agent: '0', // '1': la reserva guarda qué agente vendió la cobertura que se cobra aparte, y Usuarios muestra cuántas vendió cada uno por mes
   hide_deductible: '0', // '1': la cobertura figura sólo con su nombre, sin la franquicia (pantalla, mensajes y contrato)
   hide_company_signature: '0', // '1': el contrato sale sin el lugar para la firma de la empresa
   strict_contract: '0', // '1': no se entrega ni se cierra un contrato si falta algo (delivery.js: requireOpen, requireClose)
@@ -801,6 +802,8 @@ function migrate(db) {
   for (const col of ['insurance_company', 'insurance_policy', 'permit_number', 'permit_expiry']) {
     if (!has('vehicles', col)) db.exec(`ALTER TABLE vehicles ADD COLUMN ${col} TEXT`);
   }
+  // Agente que vendió la cobertura (para su comisión).
+  if (!has('reservations', 'insurance_agent_id')) db.exec('ALTER TABLE reservations ADD COLUMN insurance_agent_id INTEGER');
   if (!has('vehicles', 'insurance_cost')) db.exec('ALTER TABLE vehicles ADD COLUMN insurance_cost REAL NOT NULL DEFAULT 0');
   // Notas de cada pago (por ejemplo: pagó una parte y otra en un repuesto).
   // Contrato pendiente después de la devolución (saldo, daños o faltantes): se cierra aparte. Los ya devueltos quedan cerrados.

@@ -247,6 +247,9 @@ function catalogRoutes(db, { uploadsDir } = {}) {
     });
     next();
   });
+  // Agentes para elegir quién vendió la cobertura: los usuarios activos que atienden (no el auxiliar ni contabilidad).
+  router.get('/agents', (_req, res) => res.json(db.prepare("SELECT id, name FROM users WHERE active = 1 AND role IN ('admin', 'operador') ORDER BY name").all()));
+
   router.get('/vehicles/:id/moves', (req, res) =>
     res.json(
       db

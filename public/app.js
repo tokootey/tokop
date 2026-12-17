@@ -425,7 +425,7 @@ const formHtml = (fields, values = {}, submit = 'Guardar') =>
    ============================================================ */
 async function loadCatalogs() {
   const [settings, branches, categories, extras] = await Promise.all([GET('/settings'), GET('/branches'), GET('/categories'), GET('/extras')]);
-  Object.assign(state, { settings, branches, categories, extras });
+  Object.assign(state, { settings, branches, categories, extras, agents: settings.insurance_agent === '1' ? await GET('/agents') : [] });
   $('#brand').textContent = settings.company_name || 'Floty';
   const logo = $('.brand img');
   logo.dataset.floty ??= logo.getAttribute('src'); // el de Floty, para volver a él si la agencia no tiene logo
@@ -1859,6 +1859,7 @@ on(/^\/reservas\/completa(?:\?(.*))?$/, async (view, query) => {
     // Conductor menor: lleva el seguro de menor franquicia (el servidor lo exige igual al guardar).
     if (form.insurance && isYoungDriver(c.birth_date, form.pickup_at.value, youngCfg(state.settings))) {
       form.insurance.value = bestInsurance(insurances()).id;
+      syncInsAgent(form.insurance);
       toast('Conductor menor: va con su recargo o su tarifa y lleva el seguro de menor franquicia');
     }
     refresh(); // el precio puede sumar el recargo por conductor menor
@@ -1980,9 +1981,29 @@ const insuranceSelect = (cls = '') => {
   if (!list.length) return '';
   return `<label class="${cls}">Seguro<select name="insurance">${list
     .map((x) => `<option value="${x.id}">${esc(x.name)}${x.price ? ` (+${money(x.price)}${x.charge_type === 'dia' ? '/día' : ''})` : ''}</option>`)
-    .join('')}</select></label><small class="ins-note" data-ins-note>${esc(insuranceNote(list[0]))}</small>`;
+    .join('')}</select></label><small class="ins-note" data-ins-note>${esc(insuranceNote(list[0]))}</small>${agentSelect(list[0], null, cls)}`;
+};
+// Ajuste insurance_agent: quién vendió la cobertura, sólo si se cobra aparte (para la comisión del agente). Oculto, no se manda.
+const agentSelect = (ins, current, cls = '') => {
+  if (!settingOn('insurance_agent')) return '';
+  const on = !!(ins && ins.price > 0);
+  const pick = current || (state.user && state.user.id);
+  return `<label class="${cls}${on ? '' : ' hidden'}" data-ins-agent>Agente que vendió la cobertura<select name="insurance_agent_id"${on ? '' : ' disabled'}><option value="">Ninguno</option>${(state.agents || [])
+    .map((a) => `<option value="${a.id}"${a.id === pick ? ' selected' : ''}>${esc(a.name)}</option>`)
+    .join('')}</select></label>`;
+};
+const syncInsAgent = (sel) => {
+  const box = sel && sel.closest('form') && sel.closest('form').querySelector('[data-ins-agent]');
+  if (!box) return;
+  const x = (state.extras || []).find((e) => e.id === Number(sel.value));
+  const on = !!(x && x.price > 0);
+  const s = box.querySelector('select');
+  box.classList.toggle('hidden', !on);
+  s.disabled = !on;
+  if (on && !s.value && state.user) s.value = state.user.id;
 };
 document.addEventListener('change', (e) => {
+  if (e.target.name === 'insurance' || e.target.matches('[data-edit-ins]')) syncInsAgent(e.target);
   if (e.target.name !== 'insurance') return;
   const note = e.target.closest('form')?.querySelector('[data-ins-note]');
   if (note) note.textContent = insuranceNote(insurances().find((x) => x.id === Number(e.target.value)));
@@ -2515,6 +2536,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
         status: 'confirmada',
         hotel: sel.hotel ? { ...hotelFrom(form), deliver: true, return: form.h_return.checked } : undefined,
         extras: [...(form.insurance ? [{ extra_id: Number(form.insurance.value), quantity: 1 }] : []), ...pickedSurcharges(form)],
+        ...(form.insurance_agent_id && !form.insurance_agent_id.disabled ? { insurance_agent_id: form.insurance_agent_id.value || null } : {}),
         discount_amount: discount(),
         price_override: agreed() !== null ? agreed() : undefined,
       });
@@ -3354,7 +3376,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       if (!shown.size) return;
       $('#modal-body [name=notes]').closest('label').insertAdjacentHTML(
         'beforebegin',
-        `${ins.length ? `<label class="full">Seguro<select data-edit-ins><option value="">Sin seguro</option>${ins.map((x) => `<option value="${x.id}"${has && has.extra_id === x.id ? ' selected' : ''}>${esc(x.name)}${price(x)}</option>`).join('')}</select></label>` : ''}
+        `${ins.length ? `<label class="full">Seguro<select data-edit-ins><option value="">Sin seguro</option>${ins.map((x) => `<option value="${x.id}"${has && has.extra_id === x.id ? ' selected' : ''}>${esc(x.name)}${price(x)}</option>`).join('')}</select></label>${agentSelect(has && state.extras.find((x) => x.id === has.extra_id), r.insurance_agent_id, 'full')}` : ''}
          ${addons.length ? `<div class="full"><small class="muted">Adicionales</small><div class="actions" style="margin-top:6px">${addons.map((x) => `<label class="check"><input type="checkbox" data-edit-addon="${x.id}"${cur.some((e) => e.extra_id === x.id) ? ' checked' : ''}/> ${esc(x.name)} <small class="muted">${price(x)}</small></label>`).join('')}</div></div>` : ''}`,
       );
     },
@@ -6542,6 +6564,7 @@ on(/^\/config$/, async (view) => {
       { name: 'excel_lists', label: 'Botón "Descargar Excel" en Clientes, Autos, Reservas y Facturas del mes', type: 'checkbox', full: true, when: () => proOn() && !choferesMode() },
       { name: 'reserve_by_category', label: 'En "Nueva reserva" se elige la categoría y no la patente (el auto se asigna después, al entregar)', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'public_branding', label: 'Logo de la agencia y "N.º de reserva" en las páginas que ve el cliente (contrato para firmar y tarjeta) y en la pantalla de la reserva, y logo en el cierre de caja', type: 'checkbox', full: true, when: () => !choferesMode() },
+      { name: 'insurance_agent', label: 'Agente que vendió la cobertura: en la reserva se elige quién vendió el seguro que se cobra aparte, y en Usuarios se ve cuántos vendió cada uno por mes (para la comisión)', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'hide_deductible', label: 'No mostrar la franquicia del seguro: la cobertura figura sólo con su nombre en la reserva, los mensajes al cliente y el contrato', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'hide_company_signature', label: 'Contrato sin el lugar para la firma de la empresa (firma sólo el cliente)', type: 'checkbox', full: true, when: () => !choferesMode() },
       { name: 'customer_notes_docs', label: 'Notas del cliente: las notas de la ficha salen en la reserva, el contrato y la factura, y la ficha suma notas internas que sólo ven administrador y operador (no salen en ningún documento)', type: 'checkbox', full: true, when: () => !choferesMode() },
@@ -6705,6 +6728,18 @@ on(/^\/usuarios$/, async (view) => {
           )
           .join('') || '<tr><td colspan="5" class="muted">Sin actividad registrada.</td></tr>'
       }</tbody></table></div></div>`;
+  if (settingOn('insurance_agent')) {
+    view.querySelector('.table-wrap').insertAdjacentHTML('afterend', `<div class="card" style="margin-top:16px"><h2>Coberturas vendidas por agente</h2>
+      <label>Mes <input type="month" data-cov-month value="${localISO(new Date()).slice(0, 7)}"/></label><div data-cov-list></div></div>`);
+    const showCov = async () => {
+      const d = await GET(`/users/coverage-sales?month=${$('[data-cov-month]', view).value}`);
+      $('[data-cov-list]', view).innerHTML = `<div class="table-wrap"><table><thead><tr><th>Agente</th><th>Coberturas</th><th>Importe</th></tr></thead><tbody>${
+        d.agents.map((a) => `<tr><td>${esc(a.name)}</td><td>${a.count}</td><td>${money(a.amount)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">Ninguna en este mes.</td></tr>'
+      }</tbody></table></div><p class="muted">Por fecha de retiro; no cuenta las canceladas ni los no show.</p>`;
+    };
+    $('[data-cov-month]', view).addEventListener('change', showCov);
+    showCov();
+  }
   const roleField = { name: 'role', label: 'Rol', type: 'select', options: Object.entries(ROLE_LABEL).filter(([k]) => k !== 'contable' || proOn()).reverse(), required: true }; // Contabilidad: sólo en agencias con funciones en prueba
   // Funciones en prueba: la sucursal del usuario. Lo que cobra entra en la caja de esa sucursal.
   const branchField = proOn() ? [{ name: 'branch_id', label: 'Sucursal (lo que cobra entra en esa caja)', type: 'select', options: state.branches.filter((b) => b.active && !b.pickup_only).map((b) => [b.id, b.name]) }] : [];

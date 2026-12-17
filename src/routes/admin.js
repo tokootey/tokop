@@ -127,6 +127,27 @@ function adminRoutes(db, { emailTaken = () => false, publicQuery = '' } = {}) {
     res.json(db.prepare('SELECT id, name, email, role, branch_id, active, must_change_password, created_at FROM users ORDER BY name').all());
   });
 
+  // Coberturas que se cobran aparte, por agente, en un mes (por fecha de retiro, sin canceladas ni no show).
+  router.get('/users/coverage-sales', requireAdmin, (req, res) => {
+    const month = /^\d{4}-\d{2}$/.test(String(req.query.month)) ? String(req.query.month) : new Date().toISOString().slice(0, 7);
+    const rows = db
+      .prepare(
+        `SELECT u.id, u.name, r.pricing FROM reservations r JOIN users u ON u.id = r.insurance_agent_id
+         WHERE substr(r.pickup_at, 1, 7) = ? AND r.status NOT IN ('cancelada', 'no_show')`,
+      )
+      .all(month);
+    const by = new Map();
+    for (const r of rows) {
+      const ins = ((JSON.parse(r.pricing || '{}') || {}).extras || []).find((x) => x.kind === 'seguro' && x.amount > 0);
+      if (!ins) continue;
+      const a = by.get(r.id) || { id: r.id, name: r.name, count: 0, amount: 0 };
+      a.count += 1;
+      a.amount = Math.round((a.amount + ins.amount) * 100) / 100;
+      by.set(r.id, a);
+    }
+    res.json({ month, agents: [...by.values()].sort((a, b) => b.amount - a.amount) });
+  });
+
   router.post('/users', requireAdmin, (req, res) => {
     const { name, password, role } = req.body || {};
     const email = String((req.body && req.body.email) || '').trim().toLowerCase();
