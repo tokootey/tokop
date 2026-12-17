@@ -201,6 +201,14 @@ function saveTerms(db, id, t) {
   db.prepare('UPDATE reservations SET shift = ?, day_rate = ?, weekend_rate = ?, weekend_from = ?, rest_weekday = ? WHERE id = ?').run(t.shift, t.day_rate, t.weekend_rate, t.weekend_from, t.rest_weekday, id);
 }
 
+// Agente que vendió la cobertura: se guarda sólo si viene en el pedido (vacío = ninguno).
+function saveAgent(db, rid, input) {
+  if (input.insurance_agent_id === undefined) return;
+  const agent = Number(input.insurance_agent_id) || null;
+  if (agent && !db.prepare('SELECT 1 FROM users WHERE id = ?').get(agent)) fail(400, 'Agente inexistente');
+  db.prepare('UPDATE reservations SET insurance_agent_id = ? WHERE id = ?').run(agent, rid);
+}
+
 function createReservation(db, input, userId) {
   const data = normalizeInput(input);
   if (!data.customer_id) fail(400, 'Cliente obligatorio');
@@ -263,6 +271,7 @@ function createReservation(db, input, userId) {
     for (const e of data.extras || []) insExtra.run(rid, e.extra_id, Math.max(1, Number(e.quantity) || 1));
     if (input.express) db.prepare('UPDATE reservations SET express = 1 WHERE id = ?').run(rid); // entrega no presencial
     saveTerms(db, rid, data);
+    saveAgent(db, rid, input);
     log(db, rid, userId, 'creada', { status, source: data.source || 'manual' });
     if (data.hotel) saveHotel(db, rid, data.hotel, userId, log);
     return rid;
@@ -348,6 +357,7 @@ function updateReservation(db, id, input, userId) {
     }
     // Entrega no presencial (express): con ella aparece la pre-entrega en Documentación.
     if (input.express !== undefined) db.prepare('UPDATE reservations SET express = ? WHERE id = ?').run(input.express ? 1 : 0, current.id);
+    saveAgent(db, current.id, input);
     saveTerms(db, current.id, data);
     log(db, current.id, userId, 'modificada', hasAgreed ? { precio_final: total, antes: current.total } : undefined);
   });
