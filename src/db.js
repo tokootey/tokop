@@ -697,6 +697,7 @@ const DEFAULT_SETTINGS = {
   express_requires_payment: '0', // '1': la entrega express (pre-entrega) sólo se hace con la reserva paga
   chat_hotel: '0', // '1': el link de reservas ofrece llevar el auto al hotel del cliente
   chat_home: '0', // '1': esa opción se llama "Entrega a domicilio (hotel, oficina o residencia)" y se elige también en la devolución
+  neutral_spanish: '0', // '1': español de Panamá ("tienes", no "tenés") en las pantallas y los mensajes (public/neutro.js)
   chat_places_first: '', // códigos de los lugares que salen primero en el link (TRA, VLU); el primero es además la oficina de donde sale el auto a domicilio
   chat_faq: '',
   chat_confirm_wa: '0', // '1': al terminar el pedido el cliente confirma por WhatsApp y no se le pide la tarjeta

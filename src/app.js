@@ -359,19 +359,32 @@ function createApp(db, options = {}) {
   // Los archivos propios llevan la versión en la dirección: Cloudflare hace que el navegador los guarde 4 horas
   // y, sin esto, una versión nueva tardaba ese tiempo en verse. Cambia en cada arranque (cada publicación reinicia).
   const assetV = Date.now().toString(36);
-  const indexHtml = () => fs.readFileSync(indexFile, 'utf8').replace(/(src|href)="\/(app\.js|i18n\.js|contract-pdf\.js|styles\.css)"/g, `$1="/$2?v=${assetV}"`);
+  const indexHtml = () => fs.readFileSync(indexFile, 'utf8').replace(/(src|href)="\/(app\.js|neutro\.js|i18n\.js|contract-pdf\.js|styles\.css)"/g, `$1="/$2?v=${assetV}"`);
+  // La agencia de la página, para marcarla si tiene el español de Panamá (public/neutro.js). Sin agencia, sale como siempre.
+  const pageDb = (req) => {
+    const c = platform ? platform.byHost(req.hostname) || (req.query.empresa && platform.bySlug(String(req.query.empresa))) || platform.principal() : null;
+    return c ? c.db : db;
+  };
+  const pageHtml = (req) => {
+    let neutral = false;
+    try {
+      neutral = require('./db').getSetting(pageDb(req), 'neutral_spanish') === '1';
+    } catch {
+      // Sin agencia no hay ajuste.
+    }
+    return neutral ? indexHtml().replace('<html lang="es"', '<html lang="es" data-neutro') : indexHtml();
+  };
   app.get(/^\/(firmar|fotos|devolucion|tarjeta|datos|pagos|hotel|reservar)(\/|$)/, (req, res) => {
     let name = '';
     try {
-      const c = platform ? platform.byHost(req.hostname) || (req.query.empresa && platform.bySlug(String(req.query.empresa))) || platform.principal() : null;
-      name = String(require('./db').getSetting(c ? c.db : db, 'company_name') || '');
+      name = String(require('./db').getSetting(pageDb(req), 'company_name') || '');
     } catch {
       // Sin nombre, queda el título neutro.
     }
     const safe = name.replace(/[<>&"]/g, (ch) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[ch]) || 'Tu alquiler';
-    res.set('Cache-Control', 'no-cache').type('html').send(indexHtml().replace(/<title>[^<]*<\/title>/, `<title>${safe}</title>`));
+    res.set('Cache-Control', 'no-cache').type('html').send(pageHtml(req).replace(/<title>[^<]*<\/title>/, `<title>${safe}</title>`));
   });
-  app.get(/^\/(?!api\/).*/, (_req, res) => res.set('Cache-Control', 'no-cache').type('html').send(indexHtml()));
+  app.get(/^\/(?!api\/).*/, (req, res) => res.set('Cache-Control', 'no-cache').type('html').send(pageHtml(req)));
 
   // eslint-disable-next-line no-unused-vars
   app.use(errorHandler);

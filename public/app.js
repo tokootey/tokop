@@ -2041,7 +2041,7 @@ const clientLink = (path, token) => {
   if (co && co.domain) return `https://${co.domain}/${path}${token ? `/${token}` : ''}`;
   return `${location.origin}/${path}${token ? `/${token}` : ''}${co && !co.principal ? `?empresa=${encodeURIComponent(co.slug)}` : ''}`;
 };
-const waText = (r, text) => `https://wa.me/${String(r.customer_phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
+const waText = (r, text) => neutroLink(`https://wa.me/${String(r.customer_phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(text)}`);
 const contractMessage = (r, link) =>
   `${L('Hola', 'Hi')} ${String(r.customer_name || '').split(' ')[0]}! ${L(`Este es el contrato de tu alquiler con ${state.settings.company_name}. Leelo y firmalo desde el celular`, `This is your rental agreement with ${state.settings.company_name}. Read and sign it from your phone`)}: ${link}`;
 // Links de pago de la agencia: primero la reserva; cuando se registra ese pago, la garantía.
@@ -6503,6 +6503,7 @@ on(/^\/config$/, async (view) => {
       { name: 'prices_include_tax', label: 'Las tarifas incluyen el impuesto', type: 'checkbox' },
       { name: 'tax_id_label', label: 'Nombre de la identificación fiscal (CUIT, RUT, RFC, NIF…)' },
       { name: 'locale', label: 'Formato de números y fechas', type: 'select', options: LOCALES },
+      { name: 'neutral_spanish', label: 'Español de Panamá: las pantallas y los mensajes al cliente tratan de "tú", y la licencia se pide como "Licencia de conducir / cédula"', type: 'checkbox', full: true, when: () => proOn() },
       { name: 'timezone', label: 'Zona horaria de la agencia (para el día de la caja y los horarios que anota el sistema)', type: 'select', options: [['', 'La del servidor (como siempre)'], ['America/Panama', 'Panamá'], ['America/Argentina/Buenos_Aires', 'Argentina'], ['America/Santiago', 'Chile'], ['America/Montevideo', 'Uruguay'], ['America/Bogota', 'Colombia'], ['America/Lima', 'Perú'], ['America/Mexico_City', 'México (centro)'], ['America/Costa_Rica', 'Costa Rica'], ['America/Santo_Domingo', 'República Dominicana']] },
       { name: 'turnaround_minutes', label: 'Minutos libres entre la devolución de un auto y su próximo alquiler', type: 'number', attrs: 'min="0"' },
       { name: 'dynamic_pricing_rules', label: 'Subir precios según ocupación (ocupación:recargo, por ejemplo 70:10, 90:20)', when: () => !choferesMode() },
@@ -6579,6 +6580,7 @@ on(/^\/config$/, async (view) => {
     f.prices_include_tax = f.prices_include_tax ? '1' : '0';
     await run(() => PUT('/settings', f), 'Configuración guardada');
     const modeChanged = f.business_mode !== state.settings.business_mode;
+    if ('neutral_spanish' in f && String(f.neutral_spanish) !== state.settings.neutral_spanish) return location.reload(); // la página sale del servidor con el español elegido
     await loadCatalogs();
     if (modeChanged) route(); // aparecen o se van los campos del modo choferes
   });
