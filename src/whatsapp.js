@@ -56,4 +56,36 @@ async function send(db, phone, text) {
   return { id: callbell ? data.message && data.message.uuid : data.messages && data.messages[0] && data.messages[0].id };
 }
 
-module.exports = { configured, send };
+/**
+ * Link a la conversación del cliente en el panel de Callbell. Si el cliente todavía no está ahí, lo agrega como contacto.
+ * null = no hay Callbell o no contestó: quien llama abre WhatsApp como siempre.
+ */
+async function chatUrl(db, phone, name) {
+  const s = getSettings(db);
+  const number = String(phone || '').replace(/\D/g, '');
+  if (!s.callbell_token || number.length < 8) return null;
+  const call = async (path, body) => {
+    const res = await fetch(`https://api.callbell.eu/v1${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: `Bearer ${s.callbell_token}`, 'Content-Type': 'application/json' },
+      ...(body && { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json().catch(() => ({}));
+    const contact = [].concat((data && data.contact) || [])[0] || {};
+    const url = [contact.conversationHref, contact.href].find((u) => /^https:\/\/dash\.callbell\.eu\//.test(u || ''));
+    return { url: res.ok ? url : undefined, status: res.status };
+  };
+  try {
+    const found = await call(`/contacts/phone/${number}${s.callbell_channel ? `?channel_uuid=${encodeURIComponent(s.callbell_channel)}` : ''}`);
+    if (found.url) return found.url;
+    // Clave vencida, límite de pedidos o Callbell caído: no es que falte el contacto.
+    if ([401, 403, 429].includes(found.status) || found.status >= 500) return null;
+    const made = await call('/contacts', { source: 'whatsapp', identifier: number, name: String(name || '').trim() || number, ...(s.callbell_channel && { channel_uuid: s.callbell_channel }) });
+    return made.url || null;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = { configured, send, chatUrl };

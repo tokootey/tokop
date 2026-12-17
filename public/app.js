@@ -710,10 +710,10 @@ const ICON = {
   copy: svgIcon('M9 9h11v11H9zM5 15H4V4h11v1'),
   reset: svgIcon('M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5'),
 };
-/** Enlace para escribirle por WhatsApp al cliente (el número con código de país, sin signos). */
-const waLink = (phone) => {
-  const n = String(phone || '').replace(/\D/g, '');
-  return n ? `<a class="btn wa" href="https://wa.me/${n}" target="_blank" rel="noopener" aria-label="Escribirle por WhatsApp">${WA_ICON}<span>WhatsApp</span></a>` : '';
+/** Enlace para escribirle por WhatsApp al cliente de una reserva. Con Callbell conectado abre su chat ahí. */
+const waLink = (r) => {
+  const n = String(r.customer_phone || '').replace(/\D/g, '');
+  return n ? `<a class="btn wa" href="${state.settings.callbell ? `/api/reservations/${r.id}/chat` : `https://wa.me/${n}`}" target="_blank" rel="noopener" aria-label="Escribirle por WhatsApp">${WA_ICON}<span>WhatsApp</span></a>` : '';
 };
 
 on(/^\/panel$/, async (view) => {
@@ -752,7 +752,7 @@ on(/^\/panel$/, async (view) => {
         ${who(r, `<small>${car(r)}</small><small>${when}${extra}</small>`)}
         ${owes(r)}
       </div>
-      <div class="trip-actions">${action}${waLink(r.customer_phone)}</div>
+      <div class="trip-actions">${action}${waLink(r)}</div>
     </div>`;
   };
   // Pedidos sin confirmar (del link de reservas, del cotizador o cargados como pendientes).
@@ -766,7 +766,7 @@ on(/^\/panel$/, async (view) => {
         <span class="pill">${money(r.total)}</span>
       </div>
       ${pendAlerts(r).length ? `<p class="pend-alerts">${ICON.alert}${pendAlerts(r).map(esc).join(' · ')}</p>` : ''}
-      <div class="trip-actions"><button class="btn primary" type="button" data-confirm="${r.id}">${ICON.check}Confirmar</button><a class="btn" href="#/reservas/${r.id}">Ver detalle</a>${waLink(r.customer_phone)}</div>
+      <div class="trip-actions"><button class="btn primary" type="button" data-confirm="${r.id}">${ICON.check}Confirmar</button><a class="btn" href="#/reservas/${r.id}">Ver detalle</a>${waLink(r)}</div>
     </div>`;
   // Salen y Vuelven hoy se pueden cerrar: quedan cerrados en este dispositivo hasta que los abran.
   const shut = foldedHoy();
@@ -1104,7 +1104,7 @@ function auxPanel(view, d, day) {
               (r) => `<div class="dayrow"><span class="plate">${esc(r.vehicle_plate || '—')}</span>
       <div class="who"><b>${esc(r.customer_name)}</b><small>${esc(r.category_name)} · ${esc(r.pickup_branch_name || '')}</small></div>
       <div class="when"><b>${fmtDT(r.pickup_at).slice(11)}</b><small>${dayName(r.pickup_at)}</small></div>
-      ${waLink(r.customer_phone) || '<small class="muted">Sin teléfono</small>'}</div>`,
+      ${waLink(r) || '<small class="muted">Sin teléfono</small>'}</div>`,
             )
             .join('')}</div></div>`
         : ''
@@ -4395,7 +4395,7 @@ function choferesCards(c) {
         (r) =>
           `<div class="dayrow"><span class="plate">${esc(r.vehicle_plate || '')}</span><div><a href="#/reservas/${r.id}"><b>${esc(r.customer_name)}</b></a>${
             r.late_fee ? `<small>incluye ${money(r.late_fee)} de recargo por atraso</small>` : ''
-          }</div><div><small>Debe${r.days_owed >= 1 ? ` ${num(r.days_owed)} ${periodWord(r.days_owed)}` : ''}</small><b class="error">${money(r.pending)}</b></div>${waLink(r.customer_phone)}</div>`,
+          }</div><div><small>Debe${r.days_owed >= 1 ? ` ${num(r.days_owed)} ${periodWord(r.days_owed)}` : ''}</small><b class="error">${money(r.pending)}</b></div>${waLink(r)}</div>`,
       ),
     ),
     card(

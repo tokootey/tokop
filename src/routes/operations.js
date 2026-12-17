@@ -190,6 +190,12 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   router.post('/reservations/:id/driver-link', (req, res) => res.json(delivery.driverLink(db, req.params.id, (req.body || {}).index)));
   router.post('/reservations/:id/photos-link', (req, res) => res.json(delivery.photosLink(db, req.params.id)));
   router.post('/reservations/:id/reminder', async (req, res) => res.json(await reminders.sendOne(db, req.params.id, req.user.id)));
+  // Botón WhatsApp del panel: abre el chat del cliente en Callbell; si no se puede, WhatsApp.
+  router.get('/reservations/:id/chat', async (req, res) => {
+    const r = R.getReservation(db, req.params.id);
+    if (!r) fail(404, 'Reserva inexistente');
+    res.redirect((await whatsapp.chatUrl(db, r.customer_phone, r.customer_name)) || `https://wa.me/${String(r.customer_phone || '').replace(/\D/g, '')}`);
+  });
   router.post('/reservations/:id/whatsapp', async (req, res) => {
     const r = R.getReservation(db, req.params.id);
     if (!r) fail(404, 'Reserva inexistente');

@@ -71,6 +71,7 @@ function adminRoutes(db, { emailTaken = () => false, publicQuery = '' } = {}) {
   router.get('/settings', (_req, res) => {
     const s = getSettings(db);
     s.whatsapp_api = whatsapp.configured(s);
+    s.callbell = Boolean(s.callbell_token);
     s.pay_gateway = neopayment.configured(s);
     for (const k of [...SECRET_KEYS, ...INTEGRATION_KEYS]) delete s[k];
     s.contract_terms_default = CONTRACT_TERMS; // para "Restaurar condiciones sugeridas"
