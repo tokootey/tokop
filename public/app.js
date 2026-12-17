@@ -111,7 +111,7 @@ const reserveNow = () => {
 const strictOn = () => String(state.settings.strict_contract) === '1';
 // Ajustes que cada agencia prende cuando quiere (Configuración): move_confirm, driver_charges, invoice_filters.
 const settingOn = (k) => String(state.settings[k]) === '1';
-// Choferes: el auto sale sin pedir datos del cliente, licencia ni fotos (reservations.js: quickDelivery).
+// Choferes: el auto sale sin pedir datos del cliente ni licencia, y sale y vuelve sin fotos obligatorias (reservations.js: quickDelivery).
 const quickDelivery = () => choferesMode() && settingOn('quick_delivery');
 /** Miniatura de un archivo que no es foto: PDF o, con el ajuste inspection_videos, Video. */
 const fileWord = (f) => (String(f.mime || f.type).startsWith('video/') ? 'Video' : 'PDF');
@@ -3013,7 +3013,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         ),
         async (d, form) => {
           // Funciones en prueba: si el contrato queda pendiente, el auto se recibe sin fotos (se piden al cerrarlo).
-          if (!(await photosFirst(r, 'devolucion', form, proOn() && Boolean(d.pending_note)))) return false;
+          if (!(await photosFirst(r, 'devolucion', form, quickDelivery() || (proOn() && Boolean(d.pending_note))))) return false;
           await POST(`/reservations/${r.id}/checkin`, { ...d, return_branch_id: Number(d.return_branch_id), in_fuel: Number(d.in_fuel) });
           toast('Devolución registrada');
           // Si quedó saldo (km o combustible de más, daños), se abre el cobro directo.
@@ -6492,7 +6492,7 @@ on(/^\/config$/, async (view) => {
       { name: 'rent_period', label: 'Se cobra por adelantado y se renueva cada', type: 'select', required: true, options: [['dia', 'Día'], ['semana', 'Semana'], ['mes', 'Mes']], when: () => choferesMode() },
       { name: 'late_fee_per_day', label: 'Recargo por cada día de atraso en el pago', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
       { name: 'late_grace_days', label: 'Días de tolerancia antes del recargo', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
-      { name: 'quick_delivery', label: 'Entregar sin pedir datos del cliente, licencia ni fotos del auto: se pueden completar después', type: 'checkbox', full: true, when: () => choferesMode() },
+      { name: 'quick_delivery', label: 'Entregar sin pedir datos del cliente ni licencia, y entregar y recibir el auto sin fotos obligatorias', type: 'checkbox', full: true, when: () => choferesMode() },
       { name: 'cash_day_discount_pct', label: 'Descuento por pagar el día en efectivo (%)', type: 'number', attrs: 'min="0" max="100"', when: () => choferesMode() && state.settings.rent_period === 'dia' },
       { name: 'week_ahead_discount_pct', label: 'Descuento por pagar la semana por adelantado (%)', type: 'number', attrs: 'min="0" max="100"', when: () => choferesMode() && state.settings.rent_period === 'dia' },
       { name: 'holidays', label: 'Feriados con tarifa de domingo (DD/MM/AAAA, separados por coma)', full: true, when: () => choferesMode() },

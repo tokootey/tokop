@@ -654,7 +654,7 @@ const CUSTOMER_REQUIRED = [
 const otherShiftOut = (db, vehicleId, reservationId) =>
   db.prepare("SELECT id FROM reservations WHERE vehicle_id = ? AND id <> ? AND status = 'en_curso' AND shift IS NOT NULL").get(vehicleId, reservationId);
 
-/** Ajuste quick_delivery (solo choferes): se larga sin controlar datos del cliente, licencia ni fotos de la entrega. Las de la devolución se piden igual. */
+/** Ajuste quick_delivery (solo choferes): se larga sin controlar datos del cliente ni licencia, y las fotos son opcionales al entregar y al recibir. */
 const quickDelivery = (settings) => choferes.isChoferes(settings) && settings.quick_delivery === '1';
 
 function checkoutCheck(db, r, input, userId) {
@@ -722,7 +722,7 @@ function checkout(db, id, input, userId) {
  * El km y el combustible los exige el formulario.
  */
 function requireHandover(db, id, stage) {
-  if (stage === 'entrega' && quickDelivery(getSettings(db))) return;
+  if (quickDelivery(getSettings(db))) return;
   const { n } = db.prepare("SELECT COUNT(*) AS n FROM reservation_files WHERE reservation_id = ? AND stage = ? AND mime LIKE 'image/%'").get(Number(id), stage);
   if (!n) fail(400, `Faltan las fotos del auto: subí al menos una de la ${stage === 'entrega' ? 'entrega' : 'devolución'}`);
 }

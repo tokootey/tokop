@@ -1,6 +1,6 @@
 'use strict';
 
-/* Ajuste quick_delivery (Rental Driver, 17/12): largar los autos sin datos del cliente, licencia ni fotos. Solo en modo choferes. */
+/* Ajuste quick_delivery (Rental Driver, 17/12): largar los autos sin datos del cliente ni licencia, y entregarlos y recibirlos sin fotos. Solo en modo choferes. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { start } = require('./etapa2-helper');
@@ -26,8 +26,14 @@ test('entrega sin datos del cliente, licencia ni fotos: sólo con el ajuste pren
     const ok = await go();
     assert.equal(ok.status, 200, JSON.stringify(ok.data));
     assert.equal(ok.data.status, 'en_curso');
-    // Al devolver, las fotos se piden igual.
-    assert.match((await admin('POST', `/api/reservations/${r.id}/checkin`, { in_km: 999999, in_fuel: 8 })).data.error, /fotos/i);
+    const back = (input) => admin('POST', `/api/reservations/${r.id}/checkin`, input);
+    setSetting(app.db, 'quick_delivery', '0');
+    assert.match((await back({ in_km: 999999, in_fuel: 8 })).data.error, /fotos/, 'apagado, la devolución pide fotos');
+    setSetting(app.db, 'quick_delivery', '1');
+    assert.match((await back({ in_fuel: 8 })).data.error, /km/, 'el km se sigue pidiendo');
+    const closed = await back({ in_km: 999999, in_fuel: 8 });
+    assert.equal(closed.status, 200, JSON.stringify(closed.data));
+    assert.equal(closed.data.status, 'finalizada');
   } finally {
     app.close();
   }
