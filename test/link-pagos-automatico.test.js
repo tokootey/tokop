@@ -96,3 +96,28 @@ test('después de un pago le llega el saldo que le queda', async () => {
     wa.restore();
   }
 });
+
+test('WhatsApp de Meta: con plantilla de cobro manda nombre y estado de cuenta en dos variables', async () => {
+  const { db, id } = setup();
+  for (const [k, v] of Object.entries({ callbell_token: '', wa_phone_id: '123456', wa_token: 't', wa_template: 'aviso', wa_template_cobro: 'estado_cuenta', wa_template_lang: 'es_AR' })) setSetting(db, k, v);
+  const wa = fakeCallbell();
+  try {
+    assert.equal(await L.sendDue(db, agency, `${today}T19:40`), 1);
+    const t = wa.calls[0].template;
+    assert.equal(t.name, 'estado_cuenta');
+    assert.equal(t.language.code, 'es_AR');
+    const [name, account] = t.components[0].parameters.map((p) => p.text);
+    assert.equal(name, 'Juan');
+    assert.match(account, /^Debés hasta hoy: .*100\.000.* · Pagá y subí el comprobante acá: https:\/\/rental\.flotyapp\.com\.ar\/pagos\//);
+    assert.ok(!/\n/.test(account), 'Meta no acepta saltos de línea en variables');
+    assert.equal(await L.afterPayment(db, id, 50000, `${today}T20:00`), true);
+    assert.match(wa.calls[1].template.components[0].parameters[1].text, /^Recibimos tu pago de .*50\.000/);
+    // Sin plantilla de cobro, sigue saliendo por la de siempre con una sola variable.
+    setSetting(db, 'wa_template_cobro', '');
+    await L.afterPayment(db, id, 1000, `${today}T20:05`);
+    assert.equal(wa.calls[2].template.name, 'aviso');
+    assert.equal(wa.calls[2].template.components[0].parameters.length, 1);
+  } finally {
+    wa.restore();
+  }
+});

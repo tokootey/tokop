@@ -28,6 +28,7 @@ const INTEGRATION_KEYS = [
   'webform_redirect_url',
   'wa_phone_id',
   'wa_template',
+  'wa_template_cobro',
   'wa_template_lang',
 ];
 
@@ -209,7 +210,7 @@ function adminRoutes(db, { emailTaken = () => false, publicQuery = '' } = {}) {
       quote_price_source: s.quote_price_source,
       quote_auto_confirm: s.quote_auto_confirm,
       // El token nunca vuelve al navegador: solo si está cargado.
-      whatsapp: { phone_id: s.wa_phone_id, template: s.wa_template, lang: s.wa_template_lang, has_token: Boolean(s.wa_token), reminder_auto: s.reminder_auto === '1', paylink_auto: s.paylink_auto === '1', paylink_time_manana: s.paylink_time_manana, paylink_time_noche: s.paylink_time_noche, connected: whatsapp.configured(s) },
+      whatsapp: { phone_id: s.wa_phone_id, template: s.wa_template, template_cobro: s.wa_template_cobro, lang: s.wa_template_lang, has_token: Boolean(s.wa_token), reminder_auto: s.reminder_auto === '1', paylink_auto: s.paylink_auto === '1', paylink_time_manana: s.paylink_time_manana, paylink_time_noche: s.paylink_time_noche, connected: whatsapp.configured(s) },
       mapping: getMapping(db),
       webform: {
         enabled: s.webform_enabled === '1',
@@ -264,6 +265,10 @@ function adminRoutes(db, { emailTaken = () => false, publicQuery = '' } = {}) {
     if (b.wa_template !== undefined) {
       if (b.wa_template && !/^[a-z0-9_]{1,512}$/.test(String(b.wa_template).trim())) fail(400, 'El nombre de la plantilla va en minúsculas, números y guiones bajos');
       setSetting(db, 'wa_template', String(b.wa_template).trim());
+    }
+    if (b.wa_template_cobro !== undefined) {
+      if (b.wa_template_cobro && !/^[a-z0-9_]{1,512}$/.test(String(b.wa_template_cobro).trim())) fail(400, 'El nombre de la plantilla va en minúsculas, números y guiones bajos');
+      setSetting(db, 'wa_template_cobro', String(b.wa_template_cobro).trim());
     }
     if (b.wa_template_lang !== undefined) {
       if (!/^[a-z]{2}(_[A-Z]{2})?$/.test(String(b.wa_template_lang).trim())) fail(400, 'Idioma de la plantilla inválido (por ejemplo es o es_AR)');
