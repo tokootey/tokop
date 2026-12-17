@@ -782,6 +782,8 @@ function migrate(db) {
   if (!has('reservations', 'customer_no_drive')) db.exec('ALTER TABLE reservations ADD COLUMN customer_no_drive INTEGER NOT NULL DEFAULT 0');
   // Adicional o seguro sólo para algunas categorías: sus códigos separados por coma (vacío = todas).
   if (!has('extras', 'categories')) db.exec('ALTER TABLE extras ADD COLUMN categories TEXT');
+  // Recargo que el link de reservas ofrece como lugar de la entrega a domicilio, con este nombre (src/hotel.js).
+  if (!has('extras', 'delivery_zone')) db.exec('ALTER TABLE extras ADD COLUMN delivery_zone TEXT');
   // Modo choferes: tarifa mensual y km por período en la categoría, datos del chofer y su garante, service cada X km.
   if (!has('categories', 'monthly_rate')) db.exec('ALTER TABLE categories ADD COLUMN monthly_rate REAL NOT NULL DEFAULT 0');
   if (!has('categories', 'km_per_period')) db.exec('ALTER TABLE categories ADD COLUMN km_per_period INTEGER NOT NULL DEFAULT 0');

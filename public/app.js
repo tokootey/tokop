@@ -6001,6 +6001,8 @@ async function surchargesTab(box) {
       { name: 'name', label: 'Nombre del recargo', required: true, full: true, attrs: 'placeholder="Ej.: Entrega fuera de horario"' },
       { name: 'price', label: 'Monto', type: 'number', required: true, default: 0 },
       { name: 'charge_type', label: 'Se cobra', type: 'select', options: [['fijo', 'Por alquiler'], ['dia', 'Por día']], required: true, default: 'fijo' },
+      { name: 'delivery_zone', label: 'Zona de entrega a domicilio en el link de reservas (vacío = no se muestra al cliente)', full: true, attrs: 'placeholder="Ej.: Gamboa"', when: () => state.settings.chat_home === '1' },
+      { name: 'categories', label: 'Solo para estas categorías (códigos separados por coma; vacío = todas)', full: true, attrs: 'placeholder="Ej.: SUV, CAM"', when: () => state.settings.chat_home === '1' },
       { name: 'active', label: 'Activo', type: 'checkbox', default: 1 },
     ],
     columns: [
@@ -7775,6 +7777,15 @@ async function bookingPage() {
   // Ajuste chat_home: la entrega es a domicilio (no sólo hotel) y se elige en el retiro y en la devolución.
   const home = Boolean(cfg.hotel && cfg.hotel.home);
   const hotelOption = home ? L('Entrega a domicilio (hotel, oficina o residencia)', 'Home delivery (hotel, office or residence)') : L('Hotel (te lo llevamos)', 'Hotel (we bring it to you)');
+  // Zonas con precio propio (recargos con "lugar en el link"); el precio puede cambiar según el auto elegido.
+  const zones = [...new Set(((cfg.hotel && cfg.hotel.zones) || []).map((z) => z.zone))];
+  const hotelFee = (zone = '', cat = '') => {
+    const prices = zone ? cfg.hotel.zones.filter((z) => z.zone === zone && (!cat || !z.categories.length || z.categories.includes(cat.toUpperCase()))).map((z) => z.price) : [cfg.hotel.fee];
+    const [min, max] = [Math.min(...prices), Math.max(...prices)];
+    if (!max) return L('Sin costo extra.', 'No extra cost.');
+    const cost = min === max ? `<b>${money(min)}</b>` : L(`<b>${money(min)}</b> a <b>${money(max)}</b> según el auto`, `<b>${money(min)}</b> to <b>${money(max)}</b> depending on the car`);
+    return L(`La entrega ${home ? 'a domicilio' : 'en hotel'} tiene un costo extra de ${cost}. Ya está sumado al precio.`, `${home ? 'Home' : 'Hotel'} delivery has an extra cost of ${cost}. It is already included in the price.`);
+  };
   const placeSelect = (name, label) =>
     `<label class="qr-field">${label}<select name="${name}">${cfg.branches.map((b) => `<option value="${esc(b.code)}">${esc(b.name)}</option>`).join('')}${cfg.hotel && (home || name === 'branch') ? `<option value="__hotel">${hotelOption}</option>` : ''}</select></label>`;
   const extraPrice = (x) => `${money(x.price)}${x.charge_type === 'fijo' ? '' : ` ${L('por día', 'per day')}`}`;
@@ -7791,7 +7802,8 @@ async function bookingPage() {
         <div class="chips">${QUICK.map(([n, label]) => `<button type="button" class="chip" data-days="${n}">${label}</button>`).join('')}</div>
         ${cfg.branches.length > 1 || cfg.hotel ? `<div class="qr-dates" style="margin-top:8px">${placeSelect('branch', L('Lugar de retiro', 'Pick-up place'))}${placeSelect('return_branch', L('Lugar de devolución', 'Return place'))}</div>` : ''}
         ${cfg.hotel ? `<div class="qr-hotel hidden" id="bk-hotel">
-          ${cfg.hotel.fee ? `<p class="hotel-fee">${ICON.money}<span>${L(`La entrega ${home ? 'a domicilio' : 'en hotel'} tiene un costo extra de <b>${money(cfg.hotel.fee)}</b>. Ya está sumado al precio.`, `${home ? 'Home' : 'Hotel'} delivery has an extra cost of <b>${money(cfg.hotel.fee)}</b>. It is already included in the price.`)}</span></p>` : ''}
+          ${cfg.hotel.fee || zones.length ? `<p class="hotel-fee">${ICON.money}<span id="bk-hotel-fee">${hotelFee()}</span></p>` : ''}
+          ${zones.length ? `<label class="qr-field">${L('¿A qué zona?', 'Which area?')}<select name="h_zone"><option value="">${L('En la ciudad', 'In the city')}</option>${zones.map((z) => `<option value="${esc(z)}">${esc(z)}</option>`).join('')}</select></label>` : ''}
           <p class="muted">${home ? L('Contanos a dónde te llevamos el auto o dónde lo pasamos a buscar.', 'Tell us where to bring the car or where to collect it.') : L('Contanos en qué hotel estás para llevarte el auto.', 'Tell us which hotel you are staying at so we can bring the car.')}</p>
           <div class="qr-hotel-grid">${hotelInputs({}, 'qr-field', home ? HOME_LABELS() : {})}</div>
           ${home ? '' : `<label class="check"><input type="checkbox" name="h_return" checked/> ${L('Devuelvo el auto en el mismo hotel', 'I will return the car at the same hotel')}</label>`}
@@ -7879,6 +7891,10 @@ async function bookingPage() {
   const inHotel = () => Boolean(form.branch && form.branch.value === '__hotel');
   const backHotel = () => (home ? form.return_branch.value === '__hotel' : inHotel() && form.h_return.checked);
   const anyHotel = () => inHotel() || backHotel();
+  const paintFee = () => {
+    const el = $('#bk-hotel-fee', form);
+    if (el) el.innerHTML = hotelFee(form.h_zone && form.h_zone.value, pick || '');
+  };
   // Con hotel el auto sale de la oficina (lo decide el servidor); si lo devuelve en el hotel, vuelve a la misma.
   const places = () => ({
     pickup_branch: inHotel() ? undefined : form.branch ? form.branch.value : cfg.branches[0] && cfg.branches[0].code,
@@ -7886,6 +7902,7 @@ async function bookingPage() {
   });
   const set = () => {
     if (cfg.hotel) $('#bk-hotel', form).classList.toggle('hidden', !anyHotel());
+    paintFee();
     $('#bk-express', form).classList.toggle('hidden', !((inHotel() || cfg.express_places.includes(places().pickup_branch)) && localISO(from) < cfg.express_before));
     form.from.value = localISO(from);
     form.to.value = localISO(to);
@@ -7998,7 +8015,7 @@ async function bookingPage() {
     const mine = ++lastLoad;
     $('#bk-cars', form).classList.add('loading');
     try {
-      const found = (await call('POST', '/quote', { pickup_at: localISO(from), return_at: localISO(to), ...places(), hotel: anyHotel() ? { deliver: inHotel() } : undefined, extras: [...picked], birth_date: form.birth_date.value })).options;
+      const found = (await call('POST', '/quote', { pickup_at: localISO(from), return_at: localISO(to), ...places(), hotel: anyHotel() ? { deliver: inHotel(), zone: form.h_zone ? form.h_zone.value : '' } : undefined, extras: [...picked], birth_date: form.birth_date.value })).options;
       if (mine !== lastLoad) return;
       options = found;
       $('#bk-cars', form).classList.remove('loading');
@@ -8024,6 +8041,7 @@ async function bookingPage() {
     const c = e.target.closest('[data-cat]');
     if (c) {
       pick = c.dataset.cat;
+      paintFee();
       if (fitExtras()) load();
       else paint();
     }
@@ -8033,6 +8051,10 @@ async function bookingPage() {
     if (e.target.name === 'branch' || e.target.name === 'return_branch') {
       set();
       if (e.target.value === '__hotel') form.h_name.focus();
+      return load();
+    }
+    if (e.target.name === 'h_zone') {
+      paintFee();
       return load();
     }
     if (e.target.matches('[data-extra]')) {
@@ -8076,7 +8098,7 @@ async function bookingPage() {
         pickup_at: localISO(from),
         return_at: localISO(to),
         ...places(),
-        hotel: anyHotel() ? { ...hotelFrom(form), deliver: inHotel(), return: backHotel() } : undefined,
+        hotel: anyHotel() ? { ...hotelFrom(form), zone: form.h_zone ? form.h_zone.value : '', deliver: inHotel(), return: backHotel() } : undefined,
         extras: [...picked],
         category: o.code,
         name,

@@ -181,7 +181,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     // Antes de entregar el auto, el costo de la entrega en hotel se pone o se saca del precio.
     if (['pendiente', 'confirmada'].includes(r.status)) {
       const before = r.extras.map((e) => e.extra_id).sort().join();
-      const extras = withHotelExtra(db, r.extras, h);
+      const extras = withHotelExtra(db, r.extras, h, r.category_code, r.hotel && r.hotel.zone);
       if (extras.map((e) => e.extra_id).sort().join() !== before) R.updateReservation(db, r.id, { extras }, req.user.id);
     }
     res.json(R.getReservation(db, r.id));

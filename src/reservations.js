@@ -213,7 +213,8 @@ function createReservation(db, input, userId) {
   Object.assign(data, choferes.normTerms(data, getSettings(db)));
   const status = data.status && ['pendiente', 'confirmada'].includes(data.status) ? data.status : 'pendiente';
   // Entrega en hotel: se suma sola su tarifa (adicional "Entrega en hotel"), si la agencia le puso precio.
-  if (normalizeHotel(data.hotel)) data.extras = withHotelExtra(db, data.extras, true);
+  const place = normalizeHotel(data.hotel);
+  if (place) data.extras = withHotelExtra(db, data.extras, place, (categoryOf(db, data) || {}).code);
   data.extras = withYoungInsurance(db, data);
   assertExtrasFit(db, data);
 
