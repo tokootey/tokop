@@ -111,6 +111,8 @@ const reserveNow = () => {
 const strictOn = () => String(state.settings.strict_contract) === '1';
 // Ajustes que cada agencia prende cuando quiere (Configuración): move_confirm, driver_charges, invoice_filters.
 const settingOn = (k) => String(state.settings[k]) === '1';
+// Choferes: el auto sale sin domicilio, fecha de nacimiento ni fotos (reservations.js: quickDelivery).
+const quickDelivery = () => choferesMode() && settingOn('quick_delivery');
 /** Miniatura de un archivo que no es foto: PDF o, con el ajuste inspection_videos, Video. */
 const fileWord = (f) => (String(f.mime || f.type).startsWith('video/') ? 'Video' : 'PDF');
 const MAX_VIDEO_MB = 40; // el mismo tope que el servidor (files.js)
@@ -1861,7 +1863,7 @@ on(/^\/reservas\/completa(?:\?(.*))?$/, async (view, query) => {
     }
     refresh(); // el precio puede sumar el recargo por conductor menor
     $('#cust-selected').innerHTML = `✔ <b>${esc(c.full_name)}</b> · ${c.doc_number ? esc(docTypeOf(c.doc_type)) : ''} ${esc(c.doc_number || '')} · ${esc(c.phone || '')} · ${esc(c.email || '')}
-      ${c.doc_number && c.phone && c.address && c.birth_date && c.license_expiry ? '' : '<br><span class="error">Le faltan datos al cliente (se piden al entregar).</span>'}`;
+      ${c.doc_number && c.phone && c.address && c.birth_date && c.license_expiry ? '' : `<br><span class="error">Le faltan datos al cliente${quickDelivery() ? '' : ' (se piden al entregar)'}.</span>`}`;
   };
   let t;
   $('#cust-q').addEventListener('input', (e) => {
@@ -2924,7 +2926,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           const d = await saveLicense(r, data, form);
           if (!d) return false;
           await saveSurcharges(r, form);
-          if (!(await photosFirst(r, 'entrega', form))) return false;
+          if (!(await photosFirst(r, 'entrega', form, quickDelivery()))) return false;
           await POST(`/reservations/${r.id}/checkout`, { ...d, vehicle_id: Number(d.vehicle_id), out_fuel: Number(d.out_fuel) });
           toast('Vehículo entregado. Contrato abierto.');
           reload();
@@ -2968,7 +2970,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           const d = await saveLicense(r, data, form);
           if (!d) return false;
           await saveSurcharges(r, form);
-          if (!(await photosFirst(r, 'entrega', form))) return false;
+          if (!(await photosFirst(r, 'entrega', form, quickDelivery()))) return false;
           await POST(`/reservations/${r.id}/pre-delivery`, { ...d, vehicle_id: Number(d.vehicle_id), out_fuel: Number(d.out_fuel), ...signTerms(r) });
           toast('Pre-entrega guardada. El alquiler arranca cuando el cliente firme.');
           location.hash = `#/reservas/${r.id}?accion=express`;
@@ -5265,7 +5267,7 @@ const DELIVERY_CUSTOMER = [
 ];
 function licenseFields(r) {
   return [
-    ...DELIVERY_CUSTOMER.filter(([name, key]) => !r[key] && !(name === 'email' && hideEmail())).map(([name, , f]) => ({ name, required: name !== 'email', ...f })), // el email es opcional
+    ...DELIVERY_CUSTOMER.filter(([name, key]) => !r[key] && !(name === 'email' && hideEmail())).map(([name, , f]) => ({ name, required: name !== 'email' && !(quickDelivery() && ['birth_date', 'address'].includes(name)), ...f })), // el email es opcional
     // Si el cliente no maneja, su licencia no se pide: la de los conductores está en "Titular y conductores".
     ...(r.customer_no_drive ? [] : [{ name: 'license_number', label: 'Licencia del cliente N°' }, { name: 'license_expiry', label: 'Vencimiento de la licencia', type: 'date', required: true }]),
   ];
@@ -6490,6 +6492,7 @@ on(/^\/config$/, async (view) => {
       { name: 'rent_period', label: 'Se cobra por adelantado y se renueva cada', type: 'select', required: true, options: [['dia', 'Día'], ['semana', 'Semana'], ['mes', 'Mes']], when: () => choferesMode() },
       { name: 'late_fee_per_day', label: 'Recargo por cada día de atraso en el pago', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
       { name: 'late_grace_days', label: 'Días de tolerancia antes del recargo', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
+      { name: 'quick_delivery', label: 'Entregar sin domicilio, fecha de nacimiento ni fotos del auto: se pueden completar después', type: 'checkbox', full: true, when: () => choferesMode() },
       { name: 'cash_day_discount_pct', label: 'Descuento por pagar el día en efectivo (%)', type: 'number', attrs: 'min="0" max="100"', when: () => choferesMode() && state.settings.rent_period === 'dia' },
       { name: 'week_ahead_discount_pct', label: 'Descuento por pagar la semana por adelantado (%)', type: 'number', attrs: 'min="0" max="100"', when: () => choferesMode() && state.settings.rent_period === 'dia' },
       { name: 'holidays', label: 'Feriados con tarifa de domingo (DD/MM/AAAA, separados por coma)', full: true, when: () => choferesMode() },

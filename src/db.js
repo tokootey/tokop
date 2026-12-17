@@ -606,6 +606,7 @@ const DEFAULT_SETTINGS = {
   extra_pay_methods: '', // medios de pago propios de la agencia, uno por renglón: se suman a los del país al registrar un cobro
   late_fee_per_day: '0', // recargo por cada día de atraso en el pago
   late_grace_days: '0', // días de tolerancia antes de cobrar el recargo
+  quick_delivery: '0', // modo choferes, '1': el auto se entrega sin domicilio, fecha de nacimiento ni fotos; se completan después
   cash_day_discount_pct: '0', // cobrando por día: descuento (%) al chofer que paga el día en efectivo
   week_ahead_discount_pct: '0', // cobrando por día: descuento (%) al que paga 7 días por adelantado, con cualquier medio
   holidays: '', // feriados, DD/MM/AAAA separados por coma: en choferes llevan la tarifa de domingos; en turismo, la de feriado si holiday_rates_on = '1' (ahí también valen rangos DD/MM/AAAA-DD/MM/AAAA)
