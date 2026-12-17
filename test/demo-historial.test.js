@@ -16,7 +16,8 @@ const prevMonth = () => {
   return { from: `${first.getFullYear()}-${pad(first.getMonth() + 1)}-01`, to: `${last.getFullYear()}-${pad(last.getMonth() + 1)}-${pad(last.getDate())}` };
 };
 
-for (const [mode, load] of [['turismo', seed], ['choferes', seedChoferes]]) {
+// Choferes: 6 autos con alquileres de 3 a 10 semanas; según el día del mes en que corre, el mes pasado tiene entre 1 y 4.
+for (const [mode, load, min] of [['turismo', seed, 4], ['choferes', seedChoferes, 1]]) {
   test(`historial de la demo (${mode}): el mes pasado tiene alquileres cobrados y gastos, y los autos de hoy no cambian`, () => {
     const db = openDb(':memory:');
     ensureAdmin(db);
@@ -28,7 +29,7 @@ for (const [mode, load] of [['turismo', seed], ['choferes', seedChoferes]]) {
     assert.deepEqual(db.prepare('SELECT id, km, status FROM vehicles ORDER BY id').all(), cars);
     assert.deepEqual(db.prepare(`SELECT id, status FROM reservations WHERE id <= ${before.at(-1).id} ORDER BY id`).all(), before, 'los datos de ejemplo quedan igual');
     const s = computeStats(db, prevMonth());
-    assert.ok(s.totals.rentals >= 4, `alquileres el mes pasado: ${s.totals.rentals}`);
+    assert.ok(s.totals.rentals >= min, `alquileres el mes pasado: ${s.totals.rentals}`);
     assert.ok(s.cash.income > 0 && s.cash.expenses > 0 && s.cash.net > 0);
     // Cada alquiler del historial quedó devuelto y pagado.
     const owing = db
