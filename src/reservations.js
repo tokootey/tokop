@@ -834,6 +834,32 @@ function checkin(db, id, input, userId) {
   return updated;
 }
 
+/**
+ * Deshace una devolución cargada por error (por ejemplo, en un cambio de turno): el alquiler vuelve a estar en curso con el contrato abierto.
+ * Los pagos, cargos y lecturas de km quedan como estaban.
+ */
+function undoReturn(db, id, userId) {
+  const r = getReservation(db, id);
+  if (!r) fail(404, 'Reserva inexistente');
+  if (r.status !== 'finalizada' || !r.contract || !r.contract.in_at) fail(409, 'La reserva no tiene una devolución para deshacer');
+  // Con turnos, el auto puede seguir con el chofer del otro turno; con otro alquiler del mismo turno, no.
+  const busy = db
+    .prepare("SELECT code FROM reservations WHERE vehicle_id = ? AND id <> ? AND status = 'en_curso' AND (shift IS NULL OR ? IS NULL OR shift = ?)")
+    .get(r.vehicle_id, r.id, r.shift || null, r.shift || null);
+  if (busy) fail(409, `El auto ya salió con ${busy.code}`);
+  tx(db, () => {
+    const damages = { ...(r.contract.damages || {}) };
+    delete damages.in;
+    db.prepare(
+      'UPDATE contracts SET in_at=NULL, in_km=NULL, in_fuel=NULL, in_panapass=NULL, in_notes=NULL, in_user=NULL, charges=NULL, final_total=NULL, closed_at=NULL, pending_note=NULL, received_at=NULL, damages=? WHERE id=?',
+    ).run(JSON.stringify(damages), r.contract.id);
+    db.prepare("UPDATE reservations SET status = 'en_curso', updated_at = ? WHERE id = ?").run(nowLocal(), r.id);
+    db.prepare("UPDATE vehicles SET status = 'alquilado' WHERE id = ? AND status = 'disponible'").run(r.vehicle_id);
+    log(db, r.id, userId, 'devolucion_deshecha', { km: r.contract.in_km });
+  });
+  return getReservation(db, r.id);
+}
+
 /** Nota suelta en el historial de la reserva (por ejemplo, la del auxiliar de flota al entregar o recibir el auto). */
 function addNote(db, id, input, userId) {
   if (!db.prepare('SELECT 1 FROM reservations WHERE id = ?').get(id)) fail(404, 'Reserva inexistente');
@@ -1043,6 +1069,7 @@ module.exports = {
   requireHandover,
   checkout,
   checkin,
+  undoReturn,
   checkinPreview,
   closeContract,
   addPayment,

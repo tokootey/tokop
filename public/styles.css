@@ -251,6 +251,10 @@ h1 .badge { font-size: 12.5px; }
   .pl-track { height: 44px; }
   .pl-bar, .pl-sel { top: 6px; height: 32px; line-height: 22px; }
 }
+.pl-track.shifts { height: 60px; }
+.pl-track.shifts .pl-bar { font-size: 12.5px; height: 25px; padding: 5px 7px; }
+.pl-track.shifts .pl-bar.sh-manana { top: 4px; }
+.pl-track.shifts .pl-bar.sh-noche { top: 31px; }
 .pl-bar.mant { background: repeating-linear-gradient(45deg, #d1373a, #d1373a 6px, #e25b5d 6px, #e25b5d 12px); cursor: default; }
 .legend { display: flex; gap: 8px 16px; font-size: 12px; color: var(--muted); align-items: center; flex-wrap: wrap; }
 .legend span::before { content: ''; display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -2px; background: var(--c); }
