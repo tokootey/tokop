@@ -361,7 +361,7 @@ function shiftKm(db, r, periods) {
 
 /**
  * Descuentos por forma de pago que le corresponden hoy a un alquiler por día: el día en efectivo y la semana (7 días) por adelantado.
- * Empiezan en el primer día sin pagar. Si ese día ya pasó, debe de antes y no hay descuento. Las multas y cargos no cuentan.
+ * Empiezan en el primer día sin pagar. Si ese día ya pasó, debe de antes: solo queda el del efectivo, sobre el día de hoy. Las multas y cargos no cuentan.
  */
 function discountOffers(db, r, now = nowLocal()) {
   const settings = getSettings(db);
@@ -386,8 +386,20 @@ function discountOffers(db, r, now = nowLocal()) {
     day = next(day);
     if (i > r.periods.length + 60) return []; // alquiler sin precio
   }
-  if (day.end_at <= now) return [];
-  const offer = (key, p, gross, from) => ({ key, pct: p, gross: round2(gross), discount: round2((gross * p) / 100), net: round2(gross - round2((gross * p) / 100)), from, started: from <= now });
+  if (day.end_at <= now) {
+    // Atrasado (pedido de César, 18/12): el % del efectivo va igual, pero solo sobre el día de hoy; lo de antes se cobra entero. La semana adelantada sigue siendo para el que está al día.
+    if (!dayPct) return [];
+    let arrears = day.amount - credit;
+    for (day = next(day); day.end_at <= now; day = next(day)) {
+      arrears += day.amount;
+      if (i > r.periods.length + 60) return [];
+    }
+    if (!(day.amount > 0)) return []; // hoy es su día libre
+    const discount = round2((day.amount * dayPct) / 100);
+    const gross = round2(arrears + day.amount);
+    return [{ key: 'dia', pct: dayPct, gross, discount, net: round2(gross - discount), from: day.start_at, started: true, arrears: round2(arrears) }];
+  }
+  const offer =(key, p, gross, from) => ({ key, pct: p, gross: round2(gross), discount: round2((gross * p) / 100), net: round2(gross - round2((gross * p) / 100)), from, started: from <= now });
   const from = day.start_at;
   const offers = [];
   if (dayPct && from <= addPeriod(now, 'dia')) offers.push(offer('dia', dayPct, day.amount - credit, from));

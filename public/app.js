@@ -3277,6 +3277,8 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       ),
     pay: () => {
       const offers = r.discount_offers || [];
+      // Atrasado: se le cobra todo lo que debe (multas incluidas) menos el descuento de hoy.
+      const charge = (o) => (o.arrears ? Math.max(o.net, Math.round((r.balance.pending - o.discount) * 100) / 100) : o.net);
       const split = payToolsOn() && settingOn('split_payments') && !r.periods.length;
       openModal(
         'Registrar movimiento',
@@ -3294,7 +3296,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
               name: 'discount',
               label: 'Descuento',
               type: 'select',
-              options: [...offers.map((o) => [o.key, `${o.key === 'dia' ? `Paga el día ${fmtD(o.from)} en efectivo` : `Paga la semana adelantada desde el ${fmtD(o.from)}`}: ${o.pct}% menos · cobrale ${money(o.net)}`])],
+              options: [...offers.map((o) => [o.key, o.arrears ? `Paga en efectivo: ${o.pct}% menos del día ${fmtD(o.from)} (lo atrasado va entero) · cobrale ${money(charge(o))}` : `${o.key === 'dia' ? `Paga el día ${fmtD(o.from)} en efectivo` : `Paga la semana adelantada desde el ${fmtD(o.from)}`}: ${o.pct}% menos · cobrale ${money(o.net)}`])],
               full: true,
               when: () => offers.length > 0,
             },
@@ -3329,7 +3331,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         const paid = Number(form.amount.value);
         const part = o && o.key === 'dia' && paid > 0 && paid < o.net - 0.005;
         note.hidden = !(on || part);
-        note.textContent = on ? `Con PayPal se suma ${pct}%: cobrale ${money(Number(form.amount.value) * (1 + pct / 100))}` : part ? `Paga una parte: el ${o.pct}% se descuenta sobre lo que paga (${money(Math.round(paid * o.pct) / 100)} de descuento).` : '';
+        note.textContent = on ? `Con PayPal se suma ${pct}%: cobrale ${money(Number(form.amount.value) * (1 + pct / 100))}` : part ? `Paga una parte: el ${o.pct}% se descuenta sobre lo que paga${o.arrears ? ' del día de hoy' : ''} (${money(Math.round(Math.max(0, paid - (o.arrears || 0)) * o.pct) / 100)} de descuento).` : '';
       };
       form.addEventListener('input', show);
       // Ajuste split_payments: cuánto va al alquiler y cuánto queda de garantía, antes de guardar (lo reparte el servidor).
@@ -3359,7 +3361,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         form.discount.options[0].text = 'Sin descuento';
         const apply = () => {
           const o = offers.find((x) => x.key === form.discount.value);
-          form.amount.value = o ? o.net : r.balance.pending > 0 ? r.balance.pending : '';
+          form.amount.value = o ? charge(o) : r.balance.pending > 0 ? r.balance.pending : '';
           show();
         };
         const day = offers.some((o) => o.key === 'dia' && o.started);
