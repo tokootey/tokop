@@ -992,12 +992,13 @@ function addPayment(db, id, input, userId) {
   // Descuento por forma de pago (choferes): lo calcula el sistema; el que cobra solo elige cuál.
   const offer = input.discount ? r.discount_offers.find((o) => o.key === input.discount) : null;
   if (input.discount) {
-    if (kind !== 'pago' || !offer) fail(409, 'Ese descuento no corresponde: el chofer debe días de antes o el alquiler cambió. Recargá la página.');
+    if (kind !== 'pago' || !offer) fail(409, 'Ese descuento no corresponde: el alquiler cambió. Recargá la página.');
     if (offer.key === 'dia' && method !== 'efectivo') fail(400, 'El descuento por día es solo pagando en efectivo');
     // En efectivo puede pagar una parte: el descuento es sobre lo que pagó. La semana adelantada se paga entera.
     if (offer.key !== 'dia' && rent < offer.net - 0.005) fail(400, `Para ese descuento tiene que pagar ${offer.net}`);
   }
-  const discount = offer && offer.key === 'dia' && rent < offer.net - 0.005 ? { ...offer, discount: round2((rent * offer.pct) / 100) } : offer;
+  // Si está atrasado, lo de antes no lleva descuento: solo lo que paga del día de hoy.
+  const discount = offer && offer.key === 'dia' && rent < offer.net - 0.005 ? { ...offer, discount: round2((Math.max(0, rent - (offer.arrears || 0)) * offer.pct) / 100) } : offer;
   // Una garantía de antes del ajuste no entró en la caja: su devolución tampoco sale (salvo en efectivo, como siempre).
   const counted = r.payments.reduce((a, p) => a + (p.checkin !== 0 ? 0 : p.kind === 'garantia' ? p.amount : -p.amount), 0);
   const mark = (k) => (!auto || !k.includes('garantia') ? null : checkin ? 1 : k === 'garantia' || counted >= amount - 0.005 ? 0 : null);
@@ -1007,7 +1008,7 @@ function addPayment(db, id, input, userId) {
       .run(r.id, k, method, a, input.reference || null, userId || null, [notes, part > 0 ? `Parte de un cobro de ${round2(amount)}` : null].filter(Boolean).join(' · ') || null, branch, mark(k));
   tx(db, () => {
     const paid = rent > 0 ? put(kind, rent) : null;
-    if (discount && paid) choferes.addDiscount(db, r, discount, Number(paid.lastInsertRowid), userId);
+    if (discount && discount.discount > 0 && paid) choferes.addDiscount(db, r, discount, Number(paid.lastInsertRowid), userId);
     if (part > 0) put('garantia', round2(part));
     // Recargo de PayPal: se anota aparte, entra a caja y no descuenta de la deuda.
     const pct = Number(getSettings(db).paypal_surcharge_pct) || 0;

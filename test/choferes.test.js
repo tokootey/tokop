@@ -268,7 +268,7 @@ test('descuentos por forma de pago: el día en efectivo y la semana por adelanta
   assert.equal(voided.charges.filter((c) => c.kind === 'descuento').length, 1);
 });
 
-test('descuentos: si debe días de antes no hay; el día libre y el precio de fin de semana entran en la semana', () => {
+test('descuentos: si debe días de antes solo queda el del efectivo, sobre hoy; el día libre y el precio de fin de semana entran en la semana', () => {
   const { db, cat, vehicle, customer } = fleet();
   setSetting(db, 'rent_period', 'dia');
   setSetting(db, 'pay_modes', '1');
@@ -280,8 +280,13 @@ test('descuentos: si debe días de antes no hay; el día libre y el precio de fi
   R.checkout(db, r.id, { out_at: start, out_km: 50000, out_fuel: 8 }, 1);
   C.renew(db, r.id);
   const now = R.getReservation(db, r.id);
-  assert.deepEqual(now.discount_offers, [], 'debe de antes');
-  assert.throws(() => R.addPayment(db, r.id, { amount: 1, discount: 'dia' }, 1), /no corresponde/);
+  // Debe de antes: no hay semana adelantada, pero el efectivo lleva el 5% sobre el día de hoy (pedido de César, 18/12; test/descuento-atrasado.test.js).
+  assert.deepEqual(
+    now.discount_offers.map((o) => o.key),
+    now.periods[now.periods.length - 1].amount > 0 ? ['dia'] : [],
+    'solo el del efectivo, salvo que hoy sea su día libre',
+  );
+  assert.throws(() => R.addPayment(db, r.id, { amount: 1, discount: 'semana' }, 1), /no corresponde/);
   // Al día: cualquier semana tiene 3 días a 60.000, 3 a 50.000 y el martes libre.
   const ok = R.addPayment(db, r.id, { amount: now.balance.pending }, 1);
   assert.equal(ok.discount_offers.find((o) => o.key === 'semana').gross, 330000);
