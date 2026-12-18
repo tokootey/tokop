@@ -264,6 +264,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   // Ajuste quick_return: recibir el auto ahora y completar la inspección después.
   router.post('/reservations/:id/receive', (req, res) => res.json(R.receive(db, req.params.id, req.user.id)));
   router.post('/reservations/:id/checkin-preview', (req, res) => res.json(R.checkinPreview(db, req.params.id, req.body || {})));
+  router.post('/reservations/:id/shift-change', (req, res) => res.json(R.shiftChange(db, req.params.id, req.body || {}, req.user.id)));
   router.post('/reservations/:id/undo-return', requireAdmin, (req, res) => res.json(R.undoReturn(db, req.params.id, req.user.id)));
   router.post('/reservations/:id/close-contract', (req, res) => {
     if (proOn(db)) R.requireHandover(db, req.params.id, 'devolucion');

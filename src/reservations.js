@@ -835,6 +835,35 @@ function checkin(db, id, input, userId) {
 }
 
 /**
+ * Cambio de turno (choferes): el auto pasa al chofer del otro turno sin cerrar ningún alquiler.
+ * La lectura de km cierra los km del que entrega; las fotos quedan en los dos alquileres como el estado del auto al pasar de mano.
+ */
+function shiftChange(db, id, input, userId) {
+  const r = getReservation(db, id);
+  if (!r) fail(404, 'Reserva inexistente');
+  if (r.status !== 'en_curso' || !r.shift) fail(409, 'El cambio de turno es para un alquiler por turno en curso');
+  const km = Number(input.km);
+  const vehicle = db.prepare('SELECT km, fuel FROM vehicles WHERE id = ?').get(r.vehicle_id);
+  if (!Number.isFinite(km) || km < vehicle.km) fail(400, `El auto ya tiene cargados ${vehicle.km} km: la lectura no puede ser menor`);
+  const fuel = input.fuel === undefined || input.fuel === null || input.fuel === '' ? vehicle.fuel : Number(input.fuel);
+  if (!(fuel >= 0 && fuel <= 8)) fail(400, 'Combustible inválido');
+  const other = otherShiftOut(db, r.vehicle_id, r.id);
+  const files = (input.file_ids || []).map(Number);
+  let charge;
+  tx(db, () => {
+    charge = choferes.kmReading(db, r, km, userId);
+    db.prepare('UPDATE vehicles SET fuel = ? WHERE id = ?').run(fuel, r.vehicle_id);
+    // Las fotos se suben una vez al alquiler del que entrega; el del otro turno apunta al mismo archivo.
+    for (const f of db.prepare(`SELECT * FROM reservation_files WHERE reservation_id = ? AND stage = 'turno' AND id IN (${files.map(() => '?').join(',') || 'NULL'})`).all(r.id, ...files))
+      if (other) db.prepare('INSERT INTO reservation_files (reservation_id, stage, name, mime, size, path, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(other.id, 'turno', f.name, f.mime, f.size, f.path, f.created_by, f.created_at);
+    const to = other ? db.prepare('SELECT code FROM reservations WHERE id = ?').get(other.id).code : null;
+    log(db, r.id, userId, 'cambio_turno', { km, combustible: fuel, entrega_a: to, fotos: files.length });
+    if (other) log(db, other.id, userId, 'cambio_turno', { km, combustible: fuel, recibe_de: r.code, fotos: files.length });
+  });
+  return { ...getReservation(db, r.id), km_charge: charge, other_id: other ? other.id : null };
+}
+
+/**
  * Deshace una devolución cargada por error (por ejemplo, en un cambio de turno): el alquiler vuelve a estar en curso con el contrato abierto.
  * Los pagos, cargos y lecturas de km quedan como estaban.
  */
@@ -1070,6 +1099,7 @@ module.exports = {
   checkout,
   checkin,
   undoReturn,
+  shiftChange,
   checkinPreview,
   closeContract,
   addPayment,
