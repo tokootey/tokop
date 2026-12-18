@@ -280,7 +280,7 @@ function computeReturnCharges(db, reservation, contract, input, { byPeriods = fa
   const category = db.prepare('SELECT * FROM categories WHERE id = ?').get(reservation.category_id);
   const lines = [];
 
-  const kmDriven = Math.max(0, Number(input.in_km) - Number(contract.out_km));
+  const kmDriven = Math.max(0, Number(input.in_km) - Number(contract.out_km) + (Number(contract.km_before) || 0)); // km_before: los de autos anteriores (cambio de auto)
   // Km de más y combustible faltante: se avisan siempre, tengan o no un cargo configurado.
   // Con un seguro de kilometraje libre no hay km incluidos ni excedentes.
   const kmFree = (reservation.extras || []).some((x) => x.kind === 'seguro' && x.km_free); // los trae R.getReservation

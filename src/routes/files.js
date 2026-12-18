@@ -22,7 +22,7 @@ const TYPES = {
   'video/quicktime': 'mov',
   'video/webm': 'webm',
 };
-const STAGES = ['entrega', 'devolucion', 'contrato', 'firmado', 'otro', 'turno']; // firmado: foto del contrato firmado en papel
+const STAGES = ['entrega', 'devolucion', 'contrato', 'firmado', 'otro', 'turno', 'cambio_auto']; // firmado: foto del contrato firmado en papel
 
 /** Comprueba por los primeros bytes que el archivo sea realmente del tipo que dice ser. */
 function looksLike(mime, b) {
