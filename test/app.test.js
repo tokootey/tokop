@@ -580,3 +580,10 @@ test('recargo por conductor menor: se suma solo por la fecha de nacimiento, una 
   assert.equal((await call('GET', '/api/public/chat/config')).data.extras.some((x) => x.name === 'Entrega nocturna'), false);
   await call('PUT', '/api/settings', { young_driver_fee: 0 });
 });
+
+test('WhatsApp: los campos vacíos del formulario se guardan vacíos, no como "null"', async () => {
+  assert.equal((await call('PUT', '/api/integration', { wa_phone_id: '123456', wa_template: 'aviso', wa_template_cobro: 'estado_cuenta' })).status, 200);
+  assert.equal((await call('PUT', '/api/integration', { wa_phone_id: null, wa_template: null, wa_template_cobro: null })).status, 200);
+  const w = (await call('GET', '/api/integration')).data.whatsapp;
+  assert.deepEqual([w.phone_id, w.template, w.template_cobro], ['', '', '']);
+});
