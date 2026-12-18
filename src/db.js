@@ -763,6 +763,8 @@ function migrate(db) {
   if (!has('users', 'must_change_password')) db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0');
   if (!has('sessions', 'created_at')) db.exec('ALTER TABLE sessions ADD COLUMN created_at TEXT');
   if (!has('sessions', 'last_seen')) db.exec('ALTER TABLE sessions ADD COLUMN last_seen TEXT');
+  // Cambio de auto con el alquiler en curso: km que el chofer ya hizo con los autos anteriores del mismo contrato.
+  if (!has('contracts', 'km_before')) db.exec('ALTER TABLE contracts ADD COLUMN km_before INTEGER NOT NULL DEFAULT 0');
   if (!has('customers', 'anonymized_at')) db.exec('ALTER TABLE customers ADD COLUMN anonymized_at TEXT');
   // Descuento en pesos (para redondear el total), además del porcentaje.
   if (!has('reservations', 'discount_amount')) db.exec('ALTER TABLE reservations ADD COLUMN discount_amount REAL NOT NULL DEFAULT 0');

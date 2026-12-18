@@ -2657,6 +2657,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     more.push('<button data-act="edit">Modificar fechas o datos</button>');
   }
   if (r.status === 'en_curso' && !r.periods.length) more.push('<button data-act="extend">Extender el alquiler</button>');
+  if (r.status === 'en_curso' && r.contract && !r.contract.received_at) more.push('<button data-act="changeCar">Cambiar de auto</button>');
   if (r.status === 'en_curso') more.push('<button data-act="places">Cambiar lugar de retiro o devolución</button>');
   if (r.status === 'en_curso' && !choferesMode()) more.push('<button data-act="fine">Sumar un cargo o recargo</button>');
   if (partiesOn() && ['pendiente', 'confirmada', 'en_curso'].includes(r.status)) more.push('<button data-act="parties">Titular y conductores adicionales</button>');
@@ -3015,6 +3016,42 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     receive: async () => {
       if (!(await confirmModal({ title: `Recibir sin inspección · ${r.code}`, text: 'El auto queda recibido ahora y libre para entregarlo en otro contrato. El km, el combustible y las fotos se cargan después, con "Completar la inspección". Hasta entonces este contrato sigue abierto y no se factura nada.', ok: 'Recibir' }))) return;
       if (await run(() => POST(`/reservations/${r.id}/receive`), 'Auto recibido: falta la inspección')) reload();
+    },
+    changeCar: async () => {
+      const { free, others = [] } = await GET(`/reservations/${r.id}/move-options`);
+      const list = [...free, ...others];
+      if (!list.length) return toast('No hay otro auto libre para cambiarle', true);
+      const car = (v) => `${v.plate} · ${v.brand} ${v.model} · ${num(v.km)} km${v.category_name ? ` · ${v.category_name}` : ''}`;
+      openModal(
+        `Cambiar de auto · ${r.code}`,
+        `<p class="muted">El chofer devuelve ${esc(r.vehicle_plate)} y se lleva otro. El alquiler, el contrato, los pagos y su cuenta siguen igual; los km que hizo con este auto se le siguen contando.</p>${formHtml(
+          [
+            { type: 'html', html: `<h3 class="full">Auto que devuelve: ${esc(r.vehicle_plate)}</h3>` },
+            { name: 'in_km', label: `Km que marca (último cargado: ${num(r.vehicle_km)})`, type: 'number', required: true, attrs: `min="${r.vehicle_km}"` },
+            { name: 'in_fuel', label: 'Combustible', type: 'select', options: FUEL_OPTS, required: true },
+            { name: 'send_to_maintenance', label: 'Se rompió: mandarlo al taller', type: 'checkbox', full: true },
+            { name: 'notes', label: 'Qué pasó (opcional)', type: 'textarea', full: true },
+            { name: 'fotos', label: 'Fotos del auto que devuelve (opcional)', type: 'photos' },
+            { type: 'html', html: '<h3 class="full">Auto nuevo</h3>' },
+            { name: 'vehicle_id', label: 'Auto', type: 'select', full: true, required: true, options: list.map((v) => [v.id, car(v)]) },
+            { name: 'out_km', label: 'Km del auto nuevo', type: 'number', required: true },
+            { name: 'out_fuel', label: 'Combustible del auto nuevo', type: 'select', options: FUEL_OPTS, required: true },
+          ],
+          { in_fuel: r.vehicle_fuel ?? 8, vehicle_id: list[0].id, out_km: list[0].km, out_fuel: list[0].fuel ?? 8 },
+        )}`,
+        async (d, form) => {
+          const file_ids = await uploadFiles(r.id, 'cambio_auto', form.fotos.files);
+          const res = await POST(`/reservations/${r.id}/change-vehicle`, { vehicle_id: Number(d.vehicle_id), in_km: Number(d.in_km), in_fuel: Number(d.in_fuel), out_km: Number(d.out_km), out_fuel: Number(d.out_fuel), send_to_maintenance: Boolean(d.send_to_maintenance), notes: d.notes || '', file_ids });
+          toast(`Ahora tiene ${res.vehicle_plate}${res.km_charge ? `: se pasó ${num(res.km_charge.km)} km y se le cobran ${money(res.km_charge.amount)}` : ''}`);
+          reload();
+        },
+      );
+      const sel = $('#modal-body [name=vehicle_id]');
+      sel.addEventListener('change', () => {
+        const v = list.find((x) => x.id === Number(sel.value));
+        if (v) $('#modal-body [name=out_km]').value = v.km;
+        if (v && v.fuel !== undefined && v.fuel !== null) $('#modal-body [name=out_fuel]').value = v.fuel;
+      });
     },
     shiftChange: () =>
       openModal(
@@ -4101,11 +4138,12 @@ const LOG_LABEL = {
   pago_anulado: 'Movimiento anulado',
   devolucion_deshecha: 'Devolución deshecha: el alquiler sigue en curso',
   cambio_turno: 'Cambio de turno',
+  cambio_auto: 'Cambio de auto',
   lectura_km: 'Lectura de km',
   dias_descontados: 'Días descontados',
   comprobante_subido: 'Comprobante de pago subido',
 };
-const DETAIL_KEY = { porcentaje: 'porcentaje', devolver: 'a devolver', pagado: 'pagado', regla: 'cancelación', factura: 'factura', modo: 'modo', status: 'estado', source: 'origen', contrato: 'contrato', km: 'km', combustible: 'combustible', cargos: 'cargos' };
+const DETAIL_KEY = { porcentaje: 'porcentaje', devolver: 'a devolver', pagado: 'pagado', regla: 'cancelación', factura: 'factura', modo: 'modo', status: 'estado', source: 'origen', contrato: 'contrato', km: 'km', combustible: 'combustible', cargos: 'cargos', km_devuelto: 'km al devolver', combustible_devuelto: 'combustible al devolver', km_salida: 'km del nuevo', combustible_salida: 'combustible del nuevo' };
 
 function logDetail(d) {
   if (!d) return '';
@@ -4113,7 +4151,7 @@ function logDetail(d) {
     const o = JSON.parse(d);
     return typeof o === 'object' && o
       ? Object.entries(o)
-          .map(([k, v]) => `${DETAIL_KEY[k] || k}: ${k === 'combustible' ? `${v}/8` : ['cargos', 'devolver', 'pagado', 'importe'].includes(k) ? money(v) : k === 'porcentaje' ? `${v} %` : STATUS_LABEL[v] || v}`)
+          .map(([k, v]) => `${DETAIL_KEY[k] || k}: ${k.startsWith('combustible') ? `${v}/8` : ['cargos', 'devolver', 'pagado', 'importe'].includes(k) ? money(v) : k === 'porcentaje' ? `${v} %` : STATUS_LABEL[v] || v}`)
           .join(' · ')
       : String(o);
   } catch {
@@ -4139,7 +4177,7 @@ function invoicesCardHtml(r) {
 }
 
 /* ---------- Fotos y documentación del alquiler ---------- */
-const STAGE_LABEL = { turno: 'Cambios de turno', entrega: 'Entrega', devolucion: 'Devolución', contrato: 'Contratos', firmado: 'Contrato firmado en papel', otro: 'Otros documentos', comprobante: 'Comprobantes de pago del chofer' };
+const STAGE_LABEL = { turno: 'Cambios de turno', cambio_auto: 'Cambios de auto', entrega: 'Entrega', devolucion: 'Devolución', contrato: 'Contratos', firmado: 'Contrato firmado en papel', otro: 'Otros documentos', comprobante: 'Comprobantes de pago del chofer' };
 
 /**
  * Cargos sueltos de la reserva (conductor adicional y otros): están en el saldo, así que también van en el contrato,
@@ -4311,7 +4349,7 @@ async function fileUrl(id) {
 
 function filesCardHtml(r) {
   r.files = r.files || [];
-  const groups = ['entrega', 'turno', 'devolucion', 'contrato', 'firmado', 'otro', 'comprobante']
+  const groups = ['entrega', 'turno', 'cambio_auto', 'devolucion', 'contrato', 'firmado', 'otro', 'comprobante']
     .map((stage) => {
       const list = r.files.filter((f) => f.stage === stage);
       if (!list.length && !['entrega', 'devolucion'].includes(stage)) return '';

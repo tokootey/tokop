@@ -462,7 +462,7 @@ function moveOptions(db, id) {
   if (!r) fail(404, 'Reserva inexistente');
   const cars = db
     .prepare(
-      `SELECT v.id, v.plate, v.brand, v.model, v.km, b.name AS branch_name FROM vehicles v LEFT JOIN branches b ON b.id = v.branch_id
+      `SELECT v.id, v.plate, v.brand, v.model, v.km, v.fuel, b.name AS branch_name FROM vehicles v LEFT JOIN branches b ON b.id = v.branch_id
        WHERE v.category_id = ? AND v.status NOT IN ('mantenimiento', 'fuera_servicio') AND v.id <> ? ORDER BY v.plate`,
     )
     .all(r.category_id, r.vehicle_id || 0);
@@ -483,7 +483,7 @@ function moveOptions(db, id) {
   // También los autos libres de otras categorías (el precio de la reserva no cambia).
   const others = db
         .prepare(
-          `SELECT v.id, v.plate, v.brand, v.model, v.km, b.name AS branch_name, c.name AS category_name FROM vehicles v JOIN categories c ON c.id = v.category_id
+          `SELECT v.id, v.plate, v.brand, v.model, v.km, v.fuel, b.name AS branch_name, c.name AS category_name FROM vehicles v JOIN categories c ON c.id = v.category_id
            LEFT JOIN branches b ON b.id = v.branch_id WHERE v.category_id <> ? AND v.status NOT IN ('mantenimiento', 'fuera_servicio') ORDER BY c.daily_rate, v.plate`,
         )
         .all(r.category_id)
@@ -864,6 +864,59 @@ function shiftChange(db, id, input, userId) {
 }
 
 /**
+ * Cambio de auto con el alquiler en curso (se rompió, o cambio entre compañeros): el chofer devuelve un auto y se lleva otro
+ * sin cerrar el contrato ni su cuenta. Los km que hizo con el anterior pasan a km_before, así el control de km sigue sumando los de los dos.
+ */
+function changeVehicle(db, id, input, userId) {
+  const r = getReservation(db, id);
+  if (!r) fail(404, 'Reserva inexistente');
+  if (r.status !== 'en_curso' || !r.contract) fail(409, 'El cambio de auto es para un alquiler en curso');
+  if (r.contract.received_at) fail(409, 'El auto ya figura recibido: completá primero la inspección');
+  const vehicleId = Number(input.vehicle_id);
+  if (!vehicleId || vehicleId === r.vehicle_id) fail(400, 'Elegí el auto nuevo');
+  const v = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(vehicleId);
+  if (!v) fail(400, 'Vehículo inexistente');
+  if (v.status === 'alquilado' || !isVehicleFree(db, { vehicle_id: vehicleId, pickup_at: nowLocal(), return_at: r.return_at, exclude_reservation_id: r.id })) fail(409, `El vehículo ${v.plate} no está libre`);
+  assertBranch(db, userId, vehicleId);
+  const old = db.prepare('SELECT km FROM vehicles WHERE id = ?').get(r.vehicle_id);
+  const inKm = Number(input.in_km);
+  const minIn = Math.max(r.contract.out_km || 0, old.km || 0);
+  if (!(inKm >= minIn)) fail(400, `El km del auto que devuelve tiene que ser mayor o igual a ${minIn}`);
+  const inFuel = Number(input.in_fuel);
+  if (!(inFuel >= 0 && inFuel <= 8)) fail(400, 'Combustible: valor entre 0 y 8 (octavos)');
+  const outKm = input.out_km !== undefined && input.out_km !== '' ? Number(input.out_km) : v.km;
+  if (!(outKm >= v.km)) fail(400, `El km del auto nuevo no puede ser menor al registrado (${v.km})`);
+  const outFuel = input.out_fuel !== undefined && input.out_fuel !== '' ? Number(input.out_fuel) : v.fuel;
+  if (!(outFuel >= 0 && outFuel <= 8)) fail(400, 'Combustible: valor entre 0 y 8 (octavos)');
+  const at = nowLocal();
+  const oldPlate = swapPlate(db, r.vehicle_id);
+  let charge = null;
+  tx(db, () => {
+    // Choferes: se cierran los km del auto que devuelve (los de más se cobran ahora, como en cualquier lectura).
+    if (r.periods.length) charge = choferes.kmReading(db, r, inKm, userId, at);
+    const kmBefore = (r.contract.km_before || 0) + (inKm - r.contract.out_km);
+    db.prepare('UPDATE contracts SET out_km = ?, out_fuel = ?, km_before = ? WHERE id = ?').run(outKm, outFuel, kmBefore, r.contract.id);
+    // El auto que devuelve: libre, en el taller si se rompió, o sigue alquilado si lo usa el chofer del otro turno.
+    const oldStatus = input.send_to_maintenance ? 'mantenimiento' : otherShiftOut(db, r.vehicle_id, r.id) ? 'alquilado' : 'disponible';
+    db.prepare('UPDATE vehicles SET status = ?, km = MAX(km, ?), fuel = ? WHERE id = ?').run(oldStatus, inKm, inFuel, r.vehicle_id);
+    if (input.send_to_maintenance) {
+      db.prepare("INSERT INTO maintenance (vehicle_id, kind, description, start_date, km, status) VALUES (?, 'reparacion', ?, ?, ?, 'abierto')").run(
+        r.vehicle_id,
+        String(input.notes || '').trim().slice(0, 2000) || `Ingreso a taller por cambio de auto en ${r.code}`,
+        at.slice(0, 10),
+        inKm,
+      );
+    }
+    db.prepare("UPDATE vehicles SET status = 'alquilado', km = ?, fuel = ? WHERE id = ?").run(outKm, outFuel, vehicleId);
+    // Otra categoría: el precio ya cobrado no cambia; las renovaciones siguientes van con el precio del auto nuevo.
+    db.prepare('UPDATE reservations SET vehicle_id = ?, category_id = ?, updated_at = ? WHERE id = ?').run(vehicleId, v.category_id, at, r.id);
+    const fotos = (input.file_ids || []).length;
+    log(db, r.id, userId, 'cambio_auto', { devuelve: oldPlate, km_devuelto: inKm, combustible_devuelto: inFuel, taller: input.send_to_maintenance ? 'sí' : undefined, lleva: v.plate, km_salida: outKm, combustible_salida: outFuel, fotos, notas: String(input.notes || '').trim().slice(0, 300) || undefined });
+  });
+  return { ...getReservation(db, r.id), km_charge: charge };
+}
+
+/**
  * Deshace una devolución cargada por error (por ejemplo, en un cambio de turno): el alquiler vuelve a estar en curso con el contrato abierto.
  * Los pagos, cargos y lecturas de km quedan como estaban.
  */
@@ -1087,6 +1140,7 @@ module.exports = {
   changeStatus,
   assignVehicle,
   swapVehicles,
+  changeVehicle,
   moveOptions,
   setParties,
   extendReservation,

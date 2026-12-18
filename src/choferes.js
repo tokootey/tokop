@@ -298,7 +298,7 @@ function kmReading(db, r, km, userId, at = nowLocal()) {
   const cat = db.prepare('SELECT km_per_period, extra_km_rate FROM categories WHERE id = ?').get(r.category_id);
   const periods = db.prepare('SELECT COUNT(*) AS n FROM rental_periods WHERE reservation_id = ?').get(r.id).n;
   const charged = db.prepare("SELECT COALESCE(SUM(km), 0) AS km FROM rental_charges WHERE reservation_id = ? AND kind = 'km'").get(r.id).km;
-  const excess = km - r.contract.out_km - cat.km_per_period * periods - charged;
+  const excess = km - r.contract.out_km + (r.contract.km_before || 0) - cat.km_per_period * periods - charged;
   db.prepare('UPDATE vehicles SET km = MAX(km, ?) WHERE id = ?').run(km, r.vehicle_id);
   if (!(cat.km_per_period > 0 && cat.extra_km_rate > 0 && excess > 0)) return null;
   const amount = round2(excess * cat.extra_km_rate);
