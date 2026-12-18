@@ -2679,6 +2679,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
   if (['pendiente', 'confirmada'].includes(r.status) && !choferesMode()) more.push('<button data-act="docsLink">Pedirle datos y fotos del carnet</button>');
   if (depositLinkDue(r)) r.balance.pending > 0 ? more.push('<button data-act="depositLink">Mandar link de garantía</button>') : actions.push(`<button class="btn primary" data-act="depositLink">${ICON.send}Mandar link de garantía</button>`);
   if (['cancelada', 'no_show'].includes(r.status)) actions.push('<button class="btn" data-act="reopen">Reabrir</button>');
+  if (r.status === 'finalizada' && r.contract && r.contract.in_at && isAdmin()) more.push('<button data-act="undoReturn">Deshacer la devolución</button>');
   if (!['cancelada', 'no_show'].includes(r.status)) {
     actions.push(`<button class="btn" data-act="docs">${ICON.doc}Documentación</button>`);
     if (r.status !== 'finalizada' && !choferesMode()) actions.push(`<button class="btn" data-act="voucher">${ICON.send}Enviar voucher</button>`);
@@ -2875,6 +2876,10 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       (await confirmModal({ title: 'El cliente no se presentó', text: `La reserva ${r.code} queda como "no show" y se libera el auto. Según tu política, no corresponde devolver dinero.`, ok: 'Marcar no show', danger: true })) &&
       run(() => POST(`/reservations/${r.id}/status`, { status: 'no_show' }), 'Marcada como no show').then(reload),
     reopen: () => run(() => POST(`/reservations/${r.id}/status`, { status: 'pendiente' }), 'Reserva reabierta').then(reload),
+    undoReturn: async () => {
+      if (!(await confirmModal({ title: `Deshacer la devolución · ${r.code}`, text: 'El alquiler vuelve a estar en curso, como si el auto no hubiera vuelto. Los pagos y los cargos quedan como están.', ok: 'Deshacer' }))) return;
+      if (await run(() => POST(`/reservations/${r.id}/undo-return`), 'Devolución deshecha: el alquiler sigue en curso')) reload();
+    },
     invoice: async () =>
       (await confirmModal({ title: 'Emitir factura de prueba', text: `Se emite por ${money(r.balance.due)}. Es de prueba: no tiene validez fiscal.`, ok: 'Emitir', danger: true })) &&
       run(() => POST(`/reservations/${r.id}/invoice`), 'Factura de prueba emitida').then(reload),
@@ -4074,6 +4079,7 @@ const LOG_LABEL = {
   recibido_sin_inspeccion: 'Auto recibido, falta la inspección',
   garantia_descontada: 'Descuento de la garantía',
   pago_anulado: 'Movimiento anulado',
+  devolucion_deshecha: 'Devolución deshecha: el alquiler sigue en curso',
   lectura_km: 'Lectura de km',
   dias_descontados: 'Días descontados',
   comprobante_subido: 'Comprobante de pago subido',
@@ -4909,6 +4915,8 @@ ${
    Planning (grilla de ocupación, estilo Rently)
    ============================================================ */
 let planningFrom = null;
+// Choferes: con dos turnos por auto, una semana a la vista para que se lean los nombres.
+const planDefaultDays = () => (choferesMode() ? 7 : 14);
 let planningDays = 14; // con el ajuste fleet_search se elige un rango de fechas (hasta 62 días, el tope del servidor)
 let planQuery = '';
 // El calendario también se puede ver como listado; se recuerda en este navegador.
@@ -4927,6 +4935,7 @@ on(/^\/planning(?:\?r=(\d+))?$/, async (view, highlight) => {
   if (!planningFrom) {
     const t = new Date();
     planningFrom = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1);
+    planningDays = planDefaultDays();
   }
   const days = planningDays;
   const fromStr = localISO(planningFrom).slice(0, 10);
@@ -4943,7 +4952,7 @@ on(/^\/planning(?:\?r=(\d+))?$/, async (view, highlight) => {
     const l = Math.max(0, pos(r.pickup_at));
     const rr = Math.min(100, pos(r.return_at));
     if (rr <= 0 || l >= 100) return '';
-    return `<div class="pl-bar ${r.status}${String(r.id) === highlight ? ' just-made' : ''}${['pendiente', 'confirmada'].includes(r.status) ? ' pl-move' : ''}" data-id="${r.id}" style="left:${l}%;width:${Math.max(rr - l, 0.8)}%"${isAux() ? '' : ` data-href="#/reservas/${r.id}"`}
+    return `<div class="pl-bar ${r.status}${r.shift ? ` sh-${r.shift}` : ''}${String(r.id) === highlight ? ' just-made' : ''}${['pendiente', 'confirmada'].includes(r.status) ? ' pl-move' : ''}" data-id="${r.id}" style="left:${l}%;width:${Math.max(rr - l, 0.8)}%"${isAux() ? '' : ` data-href="#/reservas/${r.id}"`}
       title="${esc(r.code)} · ${esc(r.customer_name)} · ${fmtDT(r.pickup_at)} → ${fmtDT(r.return_at)}">${esc(r.customer_name)}</div>`;
   };
   const mbar = (m) => {
@@ -4969,8 +4978,9 @@ on(/^\/planning(?:\?r=(\d+))?$/, async (view, highlight) => {
     if (!vehicles.length && !unassigned.length) continue;
     rows += `<div class="pl-row group"><div class="pl-label">${esc(cat.code)} · ${esc(cat.name)}</div><div></div></div>`;
     for (const v of vehicles) {
+      const own = p.reservations.filter((r) => r.vehicle_id === v.id);
       rows += `<div class="pl-row"><div class="pl-label"><b>${esc(v.plate)}</b> <small>${esc(v.brand)} ${esc(v.model)}</small></div>
-        <div class="pl-track${['mantenimiento', 'fuera_servicio'].includes(v.status) ? '' : ' pl-drag'}" data-vehicle="${v.id}" style="${track}">${p.maintenance.filter((m) => m.vehicle_id === v.id).map(mbar).join('')}${p.reservations
+        <div class="pl-track${own.some((r) => r.shift) ? ' shifts' : ''}${['mantenimiento', 'fuera_servicio'].includes(v.status) ? '' : ' pl-drag'}" data-vehicle="${v.id}" style="${track}">${p.maintenance.filter((m) => m.vehicle_id === v.id).map(mbar).join('')}${p.reservations
           .filter((r) => r.vehicle_id === v.id)
           .map(bar)
           .join('')}</div></div>`;
@@ -5039,7 +5049,7 @@ on(/^\/planning(?:\?r=(\d+))?$/, async (view, highlight) => {
       const n = Number(b.dataset.nav);
       if (n === 0) {
         planningFrom = null;
-        planningDays = 14;
+        planningDays = planDefaultDays();
       } else planningFrom = addDays(planningFrom, n);
       route();
     }),

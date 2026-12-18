@@ -264,6 +264,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   // Ajuste quick_return: recibir el auto ahora y completar la inspección después.
   router.post('/reservations/:id/receive', (req, res) => res.json(R.receive(db, req.params.id, req.user.id)));
   router.post('/reservations/:id/checkin-preview', (req, res) => res.json(R.checkinPreview(db, req.params.id, req.body || {})));
+  router.post('/reservations/:id/undo-return', requireAdmin, (req, res) => res.json(R.undoReturn(db, req.params.id, req.user.id)));
   router.post('/reservations/:id/close-contract', (req, res) => {
     if (proOn(db)) R.requireHandover(db, req.params.id, 'devolucion');
     const withDebt = Boolean((req.body || {}).with_debt) && req.user.role === 'admin' && getSettings(db).receivables === '1';
@@ -474,7 +475,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
       .all();
     const reservations = db
       .prepare(
-        `SELECT r.id, r.code, r.status, r.source, r.pickup_at, r.return_at, r.total, r.vehicle_id, r.category_id, r.pickup_branch_id, r.return_branch_id, cat.code AS category_code, c.full_name AS customer_name, c.phone AS customer_phone
+        `SELECT r.id, r.code, r.status, r.source, r.pickup_at, r.return_at, r.total, r.vehicle_id, r.category_id, r.pickup_branch_id, r.return_branch_id, r.shift, cat.code AS category_code, c.full_name AS customer_name, c.phone AS customer_phone
          FROM reservations r JOIN customers c ON c.id = r.customer_id JOIN categories cat ON cat.id = r.category_id
          WHERE r.status IN (${[...BLOCKING, 'finalizada'].map((s) => `'${s}'`).join(',')}) AND r.pickup_at < ? AND r.return_at > ?
          ORDER BY r.pickup_at`,
