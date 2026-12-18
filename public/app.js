@@ -2665,6 +2665,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
   // Ajuste quick_return: el auto puede volver ahora y la inspección (km, combustible, fotos) completarse después.
   const received = r.contract && r.contract.received_at;
   if (r.status === 'en_curso') actions.push(`<button class="btn ok" data-act="checkin">${ICON.in}${received ? 'Completar la inspección' : 'Registrar devolución'}</button>`);
+  if (r.status === 'en_curso' && r.shift && choferesMode()) actions.push(`<button class="btn" data-act="shiftChange">${ICON.in}Cambio de turno</button>`);
   if (r.status === 'en_curso' && settingOn('quick_return') && !received && !r.periods.length) actions.push('<button class="btn" data-act="receive">Recibir sin inspección</button>');
   // La pre-entrega es sólo para la entrega no presencial (o si ya se hizo una).
   if (!choferesMode() && r.status === 'confirmada' && (r.express || (r.signature && r.signature.pre_delivery))) {
@@ -3015,6 +3016,25 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       if (!(await confirmModal({ title: `Recibir sin inspección · ${r.code}`, text: 'El auto queda recibido ahora y libre para entregarlo en otro contrato. El km, el combustible y las fotos se cargan después, con "Completar la inspección". Hasta entonces este contrato sigue abierto y no se factura nada.', ok: 'Recibir' }))) return;
       if (await run(() => POST(`/reservations/${r.id}/receive`), 'Auto recibido: falta la inspección')) reload();
     },
+    shiftChange: () =>
+      openModal(
+        `Cambio de turno · ${r.code}`,
+        `<p class="muted">El auto pasa al chofer del otro turno y ningún alquiler se cierra. Con estos km se cierran los de este chofer; las fotos le quedan también al que lo recibe.</p>${formHtml(
+          [
+            { name: 'km', label: `Km que marca el auto (último cargado: ${num(r.vehicle_km)})`, type: 'number', required: true, attrs: `min="${r.vehicle_km}"` },
+            { name: 'fuel', label: 'Combustible', type: 'select', options: FUEL_OPTS, required: true },
+            { name: 'fotos', label: 'Fotos del auto al pasar de turno (daños, km y combustible)', type: 'photos' },
+          ],
+          { fuel: r.vehicle_fuel ?? 8 },
+        )}`,
+        async (d, form) => {
+          if (!quickDelivery() && !form.fotos.files.length) return toast('Faltan las fotos del auto: sacá al menos una', true), false;
+          const file_ids = await uploadFiles(r.id, 'turno', form.fotos.files);
+          const res = await POST(`/reservations/${r.id}/shift-change`, { km: Number(d.km), fuel: Number(d.fuel), file_ids });
+          toast(`Cambio de turno registrado${res.km_charge ? `: se pasó ${num(res.km_charge.km)} km y se le cobran ${money(res.km_charge.amount)}` : ''}`);
+          reload();
+        },
+      ),
     checkin: () => {
       openModal(
         `Devolución · ${r.code}`,
@@ -4080,6 +4100,7 @@ const LOG_LABEL = {
   garantia_descontada: 'Descuento de la garantía',
   pago_anulado: 'Movimiento anulado',
   devolucion_deshecha: 'Devolución deshecha: el alquiler sigue en curso',
+  cambio_turno: 'Cambio de turno',
   lectura_km: 'Lectura de km',
   dias_descontados: 'Días descontados',
   comprobante_subido: 'Comprobante de pago subido',
@@ -4118,7 +4139,7 @@ function invoicesCardHtml(r) {
 }
 
 /* ---------- Fotos y documentación del alquiler ---------- */
-const STAGE_LABEL = { entrega: 'Entrega', devolucion: 'Devolución', contrato: 'Contratos', firmado: 'Contrato firmado en papel', otro: 'Otros documentos', comprobante: 'Comprobantes de pago del chofer' };
+const STAGE_LABEL = { turno: 'Cambios de turno', entrega: 'Entrega', devolucion: 'Devolución', contrato: 'Contratos', firmado: 'Contrato firmado en papel', otro: 'Otros documentos', comprobante: 'Comprobantes de pago del chofer' };
 
 /**
  * Cargos sueltos de la reserva (conductor adicional y otros): están en el saldo, así que también van en el contrato,
@@ -4251,8 +4272,9 @@ async function photosFirst(r, stage, form, optional = false) {
 
 async function uploadFiles(reservationId, stage, fileList) {
   const files = [...(fileList || [])];
-  if (!files.length) return 0;
+  if (!files.length) return [];
   let done = 0;
+  const ids = [];
   for (const f of files) {
     toast(`Subiendo ${done + 1} de ${files.length}…`);
     if (f.type.startsWith('video/') && f.size > MAX_VIDEO_MB * 1024 * 1024) throw new Error(`${f.name}: el video pesa más de ${MAX_VIDEO_MB} MB. Grabalo más corto (unos 20 segundos).`);
@@ -4269,10 +4291,11 @@ async function uploadFiles(reservationId, stage, fileList) {
       const data = await res.json().catch(() => ({}));
       throw new Error(`${f.name}: ${data.error || (res.status === 413 ? 'el archivo es demasiado grande' : `error ${res.status}`)}`);
     }
+    ids.push((await res.json().catch(() => ({}))).id);
     done++;
   }
   toast(`${done} archivo${done > 1 ? 's' : ''} guardado${done > 1 ? 's' : ''}`);
-  return done;
+  return ids;
 }
 
 /** Las fotos piden sesión: se descargan con la cookie y se muestran como blob. */
@@ -4288,7 +4311,7 @@ async function fileUrl(id) {
 
 function filesCardHtml(r) {
   r.files = r.files || [];
-  const groups = ['entrega', 'devolucion', 'contrato', 'firmado', 'otro', 'comprobante']
+  const groups = ['entrega', 'turno', 'devolucion', 'contrato', 'firmado', 'otro', 'comprobante']
     .map((stage) => {
       const list = r.files.filter((f) => f.stage === stage);
       if (!list.length && !['entrega', 'devolucion'].includes(stage)) return '';

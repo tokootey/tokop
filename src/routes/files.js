@@ -22,7 +22,7 @@ const TYPES = {
   'video/quicktime': 'mov',
   'video/webm': 'webm',
 };
-const STAGES = ['entrega', 'devolucion', 'contrato', 'firmado', 'otro']; // firmado: foto del contrato firmado en papel
+const STAGES = ['entrega', 'devolucion', 'contrato', 'firmado', 'otro', 'turno']; // firmado: foto del contrato firmado en papel
 
 /** Comprueba por los primeros bytes que el archivo sea realmente del tipo que dice ser. */
 function looksLike(mime, b) {
@@ -206,7 +206,8 @@ function fileRoutes(db, uploadsDir) {
     const f = db.prepare('SELECT * FROM reservation_files WHERE id = ?').get(Number(req.params.id));
     if (!f) fail(404, 'Archivo inexistente');
     db.prepare('DELETE FROM reservation_files WHERE id = ?').run(f.id);
-    fs.rmSync(path.join(uploadsDir, f.path), { force: true });
+    // Las fotos de un cambio de turno las comparten los dos alquileres: el archivo se borra con la última.
+    if (!db.prepare('SELECT 1 FROM reservation_files WHERE path = ?').get(f.path)) fs.rmSync(path.join(uploadsDir, f.path), { force: true });
     logAction(f.reservation_id, req.user.id, 'archivo_borrado', `${f.stage}: ${f.name}`);
     audit(db, req, 'archivo_borrado', `reserva #${f.reservation_id}: ${f.name}`);
     res.status(204).end();
