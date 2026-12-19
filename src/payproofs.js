@@ -45,17 +45,19 @@ function reservationOf(db, token) {
 }
 
 /** Lo que debe hasta hoy: el saldo sin los días que todavía no empezaron (se cargan por adelantado al entregar el auto). */
-const dueToday = (r, now = nowLocal()) =>
-  Math.max(0, Math.min(r.balance.pending, round2(r.balance.pending - r.periods.filter((p) => p.start_at > now).reduce((a, p) => a + p.amount, 0))));
+/** La primera jornada se debe desde la entrega; las demás, desde que se suman (ajuste charge_delay_hours). `at`: chargeClock. */
+const isDue = (p, now, at) => p.start_at <= (p.n > 1 ? at : now);
+const dueToday = (r, now = nowLocal(), at = now) =>
+  Math.max(0, Math.min(r.balance.pending, round2(r.balance.pending - r.periods.filter((p) => !isDue(p, now, at)).reduce((a, p) => a + p.amount, 0))));
 
 /**
  * De qué se compone lo que debe hasta hoy: lo pagado (y los descuentos) cubre primero lo más viejo,
  * así que lo que queda son los días y cargos más nuevos. Agrupado: alquiler, km de más, multas, cuotas…
  */
 const LABELS = { alquiler: 'Alquiler', km: 'Km de más', multa: 'Multas', otro: 'Otros cargos', cuota: 'Cuota del plan de pagos', atraso: 'Recargo por atraso' };
-function breakdown(r, now = nowLocal()) {
+function breakdown(r, now = nowLocal(), at = now) {
   const items = [
-    ...r.periods.filter((p) => p.start_at <= now && p.amount > 0).map((p) => ({ at: p.start_at, key: 'alquiler', amount: p.amount })),
+    ...r.periods.filter((p) => isDue(p, now, at) && p.amount > 0).map((p) => ({ at: p.start_at, key: 'alquiler', amount: p.amount })),
     ...r.charges.filter((c) => c.kind !== 'descuento').map((c) => ({ at: c.date || '', key: LABELS[c.kind] ? c.kind : 'otro', amount: c.amount, km: c.km || 0 })),
     ...(r.late_fee.total ? [{ at: now, key: 'atraso', amount: r.late_fee.total }] : []),
   ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
@@ -85,6 +87,8 @@ const proofsOf = (db, id) =>
 function view(db, token) {
   const r = reservationOf(db, token);
   const s = getSettings(db);
+  const now = nowLocal();
+  const at = choferes.chargeClock(s, now);
   const last = r.periods[r.periods.length - 1];
   const week = (r.discount_offers || []).find((o) => o.key === 'semana');
   const period = choferes.rentalPeriod(db, r, s);
@@ -102,8 +106,8 @@ function view(db, token) {
     period,
     rate: last ? last.amount : 0,
     pending: r.balance.pending,
-    due_today: dueToday(r),
-    breakdown: breakdown(r),
+    due_today: dueToday(r, now, at),
+    breakdown: breakdown(r, now, at),
     plans: plansOf(r),
     paid_until: paidUntil,
     week: week ? { pct: week.pct, net: week.net, from: week.from } : null,

@@ -6658,6 +6658,7 @@ on(/^\/config$/, async (view) => {
       { name: 'late_fee_per_day', label: 'Recargo por cada día de atraso en el pago', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
       { name: 'late_grace_days', label: 'Días de tolerancia antes del recargo', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
       { name: 'quick_delivery', label: 'Entregar sin pedir datos del cliente ni licencia, y entregar y recibir el auto sin fotos obligatorias', type: 'checkbox', full: true, when: () => choferesMode() },
+      { name: 'charge_delay_hours', label: 'Horas después de empezar el turno para sumar la jornada (3 = 10:00 y 22:00)', type: 'number', attrs: 'min="0" max="11" step="1"', when: () => choferesMode() && state.settings.rent_period === 'dia' },
       { name: 'cash_day_discount_pct', label: 'Descuento por pagar el día en efectivo (%)', type: 'number', attrs: 'min="0" max="100"', when: () => choferesMode() && state.settings.rent_period === 'dia' },
       { name: 'week_ahead_discount_pct', label: 'Descuento por pagar la semana por adelantado (%)', type: 'number', attrs: 'min="0" max="100"', when: () => choferesMode() && state.settings.rent_period === 'dia' },
       { name: 'holidays', label: 'Feriados con tarifa de domingo (DD/MM/AAAA, separados por coma)', full: true, when: () => choferesMode() },
