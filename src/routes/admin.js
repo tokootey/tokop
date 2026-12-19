@@ -14,7 +14,7 @@ const neopayment = require('../neopayment');
 const { ROLES } = require('../auxiliar');
 
 // Los datos del banco (neo_*) y de Callbell los carga sólo el dueño de Floty, por agencia (src/platform.js): acá ni se ven ni se cambian.
-const SECRET_KEYS = ['api_key', 'webhook_secret', 'wa_token', 'neo_host', 'neo_client_id', 'neo_client_secret', 'callbell_token', 'callbell_template', 'callbell_channel'];
+const SECRET_KEYS = ['api_key', 'webhook_secret', 'wa_token', 'wa_hook_key', 'neo_host', 'neo_client_id', 'neo_client_secret', 'callbell_token', 'callbell_template', 'callbell_channel'];
 // Sólo los cambia el dueño de Floty, desde el panel.
 const OWNER_KEYS = ['pro_features'];
 const INTEGRATION_KEYS = [
@@ -211,7 +211,7 @@ function adminRoutes(db, { emailTaken = () => false, publicQuery = '' } = {}) {
       quote_price_source: s.quote_price_source,
       quote_auto_confirm: s.quote_auto_confirm,
       // El token nunca vuelve al navegador: solo si está cargado.
-      whatsapp: { phone_id: s.wa_phone_id, template: s.wa_template, template_cobro: s.wa_template_cobro, lang: s.wa_template_lang, has_token: Boolean(s.wa_token), reminder_auto: s.reminder_auto === '1', paylink_auto: s.paylink_auto === '1', paylink_time_manana: s.paylink_time_manana, paylink_time_noche: s.paylink_time_noche, connected: whatsapp.configured(s) },
+      whatsapp: { phone_id: s.wa_phone_id, template: s.wa_template, template_cobro: s.wa_template_cobro, lang: s.wa_template_lang, has_token: Boolean(s.wa_token), reminder_auto: s.reminder_auto === '1', paylink_auto: s.paylink_auto === '1', paylink_time_manana: s.paylink_time_manana, paylink_time_noche: s.paylink_time_noche, connected: whatsapp.configured(s), hook_url: `${base}/api/public/whatsapp${publicQuery}${publicQuery ? '&' : '?'}clave=${s.wa_hook_key}`, hook_key: s.wa_hook_key },
       mapping: getMapping(db),
       webform: {
         enabled: s.webform_enabled === '1',
@@ -287,6 +287,8 @@ function adminRoutes(db, { emailTaken = () => false, publicQuery = '' } = {}) {
     audit(db, req, 'integracion_modificada', Object.keys(b).join(', '));
     res.json({ ok: true });
   });
+
+  router.post('/integration/whatsapp-check', requireAdmin, async (_req, res) => res.json(await whatsapp.check(db)));
 
   router.post('/integration/regenerate-key', requireAdmin, (req, res) => {
     const key = newApiKey();

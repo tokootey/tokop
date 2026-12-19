@@ -200,7 +200,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   router.post('/reservations/:id/whatsapp', async (req, res) => {
     const r = R.getReservation(db, req.params.id);
     if (!r) fail(404, 'Reserva inexistente');
-    const sent = await whatsapp.send(db, r.customer_phone, req.body && req.body.text);
+    const sent = await whatsapp.send(db, r.customer_phone, req.body && req.body.text, null, r.id);
     R.log(db, r.id, req.user.id, 'whatsapp_enviado', String(req.body.text).slice(0, 300));
     res.json(sent);
   });

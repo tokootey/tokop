@@ -4181,6 +4181,7 @@ const LOG_LABEL = {
   cotizaciones_canceladas: 'Cotizaciones canceladas por esta reserva',
   recordatorio_enviado: 'Recordatorio de entrega enviado',
   recordatorio_fallido: 'El recordatorio no se pudo mandar',
+  whatsapp_no_entregado: 'WhatsApp no entregó el mensaje',
   vehiculo_intercambiado: 'Auto intercambiado',
   entregado: 'Auto entregado',
   devuelto: 'Auto devuelto',
@@ -6591,7 +6592,15 @@ on(/^\/cotizador$/, async (view) => {
               : ''
           }
           <p>${d.whatsapp.phone_id && d.whatsapp.has_token && d.whatsapp.template ? badge('confirmada') + ' Conectado' : '<span class="muted">Sin conectar: los mensajes salen con tu WhatsApp, como siempre.</span>'}</p>
-          <div class="actions"><button class="btn primary">Guardar</button></div>
+          ${
+            d.whatsapp.phone_id && d.whatsapp.has_token
+              ? `<label>Dirección para los avisos de entrega (webhook de Meta)${copy('wa-hook', d.whatsapp.hook_url)}</label>
+          <label>Token de verificación${copy('wa-hook-key', d.whatsapp.hook_key)}</label>
+          <small class="muted">Con esto cargado en Meta, si un mensaje no se entrega queda el motivo en el historial de la reserva.</small>
+          <div id="wa-check-out" role="status"></div>`
+              : ''
+          }
+          <div class="actions"><button class="btn primary">Guardar</button>${d.whatsapp.phone_id && d.whatsapp.has_token ? '<button class="btn" type="button" id="wa-check">Revisar conexión</button>' : ''}</div>
         </form>
         <div class="card"><h2>Últimos envíos</h2>${
           d.webhook_log.length
@@ -6601,6 +6610,12 @@ on(/^\/cotizador$/, async (view) => {
             : '<p class="muted">Sin envíos.</p>'
         }</div>
       </div>`;
+    $('#wa-check')?.addEventListener('click', () =>
+      run(async () => {
+        const r = await POST('/integration/whatsapp-check', {});
+        $('#wa-check-out').innerHTML = `<p><b>${r.ok ? 'Meta dice que el número puede mandar mensajes.' : 'Meta dice que el número no puede mandar todos los mensajes.'}</b></p>${r.problems.length ? `<ul>${r.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}`;
+      }),
+    );
     $('#out-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       await run(() => PUT('/integration', { webhook_url: formData(e.target).webhook_url || '' }), 'Guardado');
