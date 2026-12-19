@@ -137,6 +137,10 @@ const companySigns = () => String(state.settings.hide_company_signature) !== '1'
 // Turnos (con modalidad de pago): el chofer de la mañana y el de la noche comparten el auto, cada uno con su precio y su día libre.
 const REST_DAYS = [[1, 'Lunes'], [2, 'Martes'], [3, 'Miércoles'], [4, 'Jueves'], [5, 'Viernes'], [6, 'Sábado'], [0, 'Domingo']];
 const SHIFT_LABEL = { manana: 'mañana', noche: 'noche' };
+// Horario fijo de cada turno de 12 horas: [sale, vuelve].
+const SHIFT_HOURS = { manana: [7, 19], noche: [19, 7] };
+// shortcut: las tarifas de noche se reconocen por la palabra "noche" en su código o nombre; si otra agencia las llama distinto, agregar el turno a la categoría.
+const isNightTariff = (c) => /noche/i.test(`${c.code} ${c.name}`);
 const WEEKEND_FROM = [['5', 'Viernes a domingo'], ['6', 'Sábado y domingo']];
 const weekendText = (x) => `${Number(x.weekend_from) === 6 ? 'sáb y dom' : 'vie a dom'} ${money(x.weekend_rate)}`;
 const termsFields = () =>
@@ -1732,6 +1736,11 @@ on(/^\/reservas\/completa(?:\?(.*))?$/, async (view, query) => {
     form.weekend_rate.value = c.weekend_rate || '';
     form.weekend_from.value = c.weekend_from;
   });
+  if (form.shift && pre.get('turno')) form.shift.value = pre.get('turno');
+  if (form.tariff && pre.get('tarifa')) {
+    form.tariff.value = pre.get('tarifa');
+    form.tariff.dispatchEvent(new Event('change'));
+  }
   const pb = form.pickup_branch_id;
   if (state.branch && [...pb.options].some((o) => Number(o.value) === state.branch)) pb.value = state.branch;
   if (preVehicle && preVehicle.branch_id && branchOptions().some(([id]) => id === preVehicle.branch_id)) pb.value = preVehicle.branch_id;
@@ -2201,6 +2210,16 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
   start.setHours(10, 0, 0, 0);
   let from = dayAt10(pre.get('desde')) || reserveNow() || addDays(start, 1);
   let to = dayAt10(pre.get('hasta')) || addDays(from, choferesMode() ? 7 : 3);
+  // Con turnos, el horario lo pone el turno: noche sale 19:00 y vuelve 7:00 del último día.
+  const shifts = payModes();
+  let shift = shifts ? 'manana' : '';
+  const fitShift = (n) => {
+    if (!shift) return (to = addDays(from, n));
+    const [out, back] = SHIFT_HOURS[shift];
+    from = new Date(from.getFullYear(), from.getMonth(), from.getDate(), out);
+    to = new Date(from.getFullYear(), from.getMonth(), from.getDate() + n - (back > out ? 1 : 0), back);
+  };
+  if (shifts) fitShift(Math.max(1, Math.round((to - from) / 86400000)));
   const sel = { vehicle: Number(pre.get('vehiculo')) || null };
   // Ajuste reserve_by_category: una fila por categoría y la reserva queda sin auto. Si desde el calendario llega un auto puntual, se sigue eligiendo por auto.
   const byCat = String(state.settings.reserve_by_category) === '1' && !sel.vehicle;
@@ -2225,6 +2244,15 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       <p class="muted req-note">Los campos con <span class="req">*</span> son obligatorios.</p>
       <section>
         <h2>¿Cuándo?</h2>
+        ${
+          shifts
+            ? `<div class="qr-dates" style="margin-bottom:8px">
+          <label class="qr-field">Turno<select name="shift"><option value="manana">Día · 7:00 a 19:00</option><option value="noche">Noche · 19:00 a 7:00</option><option value="">Auto entero (sin turno)</option></select></label>
+          <label class="qr-field">Tarifa<select name="tariff" aria-describedby="err-tariff"></select></label>
+        </div>
+        <p class="field-error hidden" data-err="tariff" id="err-tariff"></p>`
+            : ''
+        }
         <div class="qr-dates">
           <label class="qr-field">Retiro <span class="req">*</span><input type="datetime-local" name="from" required></label>
           <label class="qr-field">Devolución <span class="req">*</span><input type="datetime-local" name="to" required></label>
@@ -2280,6 +2308,19 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
     </form>`;
   const form = $('#qr', view);
   formOpenedAt = Date.now();
+  // Las tarifas del turno elegido. De día, sin elegir, vale la del auto; de noche hay que elegirla: la del auto es la de día.
+  const paintTariffs = () => {
+    if (!shifts) return;
+    const list = state.categories.filter((c) => c.active && (!shift || isNightTariff(c) === (shift === 'noche')));
+    form.tariff.innerHTML = `<option value="">${shift === 'noche' ? 'Elegí la tarifa de noche' : 'La del auto'}</option>${list.map((c) => `<option value="${c.id}">${esc(c.code)} · ${money(c.daily_rate)}${c.weekend_rate > 0 ? ` (${weekendText(c)})` : ''}</option>`).join('')}`;
+  };
+  paintTariffs();
+  const noTariff = () => shift === 'noche' && !form.tariff.value;
+  const tariff = () => shifts && state.categories.find((x) => x.id === Number(form.tariff.value));
+  const terms = () => {
+    const c = tariff();
+    return termsOf({ shift, ...(c ? { day_rate: c.daily_rate, weekend_rate: c.weekend_rate, weekend_from: c.weekend_from } : {}) });
+  };
   const set = () => {
     form.from.value = localISO(from);
     form.to.value = localISO(to);
@@ -2303,6 +2344,8 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
     if (form.name.value.trim()) q.set('nombre', form.name.value.trim());
     if (form.phone.value.trim()) q.set('tel', form.phone.value.trim());
     if (form.doc.value.trim()) q.set('doc', form.doc.value.trim());
+    if (shifts) q.set('turno', shift);
+    if (shifts && form.tariff.value) q.set('tarifa', form.tariff.value);
     location.hash = `#/reservas/completa?${q}`;
   });
   const days = () => Math.max(1, Math.round((to - from) / 86400000));
@@ -2316,7 +2359,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
     const gross = c ? c.quote.total + (sel.hotel ? hotelFee() : 0) + (ins ? insurancePrice(ins, days()) : 0) + recs : 0;
     // El descuento se resta antes del impuesto (como lo calcula el sistema): si el precio no lo incluye, el total baja un poco más.
     const off = c ? Math.min(gross, discount() * (c.quote.tax_included || !c.quote.tax_rate ? 1 : 1 + c.quote.tax_rate / 100)) : 0;
-    $('#qr-sum', form).textContent = c ? money(agreed() !== null ? agreed() : gross - off) : '';
+    $('#qr-sum', form).textContent = c && (agreed() !== null || !noTariff()) ? money(agreed() !== null ? agreed() : gross - off) : '';
     // En el celular el resumen queda fijo abajo recién cuando hay auto elegido: antes ocupaba un tercio de la pantalla.
     $('.qr-total', form).classList.toggle('ready', Boolean(c));
   };
@@ -2332,7 +2375,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
           .map(
             (c) => `<button type="button" class="car${c.id === sel.vehicle ? ' on' : ''}" data-car="${c.id}" aria-pressed="${c.id === sel.vehicle}">
               <span><b>${esc([c.brand, c.model].filter(Boolean).join(' ') || c.plate)}</b><small>${byCat ? plural(c.free, 'libre', 'libres') : `${esc(c.category_name)} · ${esc(c.plate)}`}</small></span>
-              <span class="price">${money(Math.round(c.quote.total / Math.max(1, c.quote.days)))} <small class="muted">/día</small></span>
+              <span class="price">${noTariff() ? '<small class="muted">Elegí la tarifa</small>' : `${money(tariff() ? tariff().daily_rate : Math.round(c.quote.total / Math.max(1, c.quote.days)))} <small class="muted">/día</small>`}</span>
             </button>`,
           )
           .join('')
@@ -2346,7 +2389,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       $('#qr-cars', form).innerHTML = '<p class="error">La devolución tiene que ser después del retiro.</p>';
       return summary();
     }
-    const q = `pickup_at=${encodeURIComponent(localISO(from))}&return_at=${encodeURIComponent(localISO(to))}`;
+    const q = `${new URLSearchParams({ pickup_at: localISO(from), return_at: localISO(to), ...terms() })}`;
     const cats = (await GET(`/availability?${q}`)).filter((c) => c.available > 0);
     if (byCat) cars = cats.map((c) => ({ id: c.id, category_id: c.id, brand: c.name, free: c.available, quote: c.quote }));
     else {
@@ -2358,7 +2401,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
   form.addEventListener('click', (e) => {
     const chip = e.target.closest('[data-days]');
     if (chip) {
-      to = addDays(from, Number(chip.dataset.days));
+      fitShift(Number(chip.dataset.days));
       set();
       load();
     }
@@ -2448,6 +2491,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
         return_at: localISO(to),
         extras: [...(form.insurance ? [{ extra_id: Number(form.insurance.value), quantity: 1 }] : []), ...pickedSurcharges(form), ...(fee ? [{ extra_id: fee.id, quantity: 1 }] : [])],
         discount_amount: discount(),
+        ...terms(),
       }),
     );
     const total = agreed() !== null ? agreed() : q.total;
@@ -2464,6 +2508,13 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       pricing: agreed() !== null ? { ...q, source: 'acordado', calculated_total: q.total, total } : q,
     });
   });
+  const setShift = (v) => {
+    const n = days();
+    shift = v;
+    fitShift(n);
+    paintTariffs();
+    showErr('tariff');
+  };
   form.addEventListener('input', (e) => ['discount', 'agreed'].includes(e.target.name) && summary());
   form.addEventListener('change', (e) => {
     if (e.target.name === 'insurance' || e.target.dataset.rec) return summary();
@@ -2482,14 +2533,29 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       summary(); // el total suma (o saca) el costo del hotel
       return;
     }
+    if (e.target.name === 'shift') {
+      setShift(e.target.value);
+      set();
+      return load();
+    }
+    if (e.target.name === 'tariff') {
+      showErr('tariff');
+      return load();
+    }
     if (e.target.name !== 'from' && e.target.name !== 'to') return;
     const f = new Date(form.from.value);
     const t = new Date(form.to.value);
     if (Number.isNaN(f.getTime()) || Number.isNaN(t.getTime())) return;
     // Si cambia la salida, la vuelta se corre igual: se mantienen los días elegidos.
-    if (e.target.name === 'from') to = addDays(f, days());
+    if (e.target.name === 'from') to = shift ? new Date(f.getTime() + (to - from)) : addDays(f, days());
     else to = t;
     from = f;
+    // Una salida a la hora del otro turno cambia el turno: de 13:00 a 3:59 es noche.
+    const other = f.getHours() >= 13 || f.getHours() < 4 ? 'noche' : 'manana';
+    if (shift && e.target.name === 'from' && shift !== other) {
+      setShift(other);
+      form.shift.value = other;
+    }
     set();
     load();
   });
@@ -2504,10 +2570,12 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
     // Con las funciones en prueba no se guarda sin documento: es lo que identifica al cliente.
     const docOk = Boolean(docKey(doc)) || !proOn();
     showErr('doc', docOk ? '' : 'Escribí el documento del cliente.');
+    const tariffOk = !noTariff() || agreed() !== null;
+    if (shifts) showErr('tariff', tariffOk ? '' : 'Elegí la tarifa de noche.');
     showErr('car', c ? '' : 'Elegí un auto de la lista.');
     showErr('name', name ? '' : 'Escribí el nombre y apellido del cliente.');
     showErr('phone', validPhone(phone) ? '' : phoneError());
-    if (!c || !name || !validPhone(phone) || !docOk) {
+    if (!c || !name || !validPhone(phone) || !docOk || !tariffOk) {
       $('.field-error:not(.hidden)', form)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       return;
     }
@@ -2539,6 +2607,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
         ...(form.insurance_agent_id && !form.insurance_agent_id.disabled ? { insurance_agent_id: form.insurance_agent_id.value || null } : {}),
         discount_amount: discount(),
         price_override: agreed() !== null ? agreed() : undefined,
+        ...terms(),
       });
     }, 'Reserva guardada');
     // Hotel sin datos: primero la reserva, donde está el botón para pedírselos al cliente.
