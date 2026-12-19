@@ -34,11 +34,12 @@ const { dueToday } = P;
 
 /** Las líneas de saldo de los dos mensajes. */
 function balanceLines(r, s, now) {
-  const today = dueToday(r, now);
+  const at = choferes.chargeClock(s, now);
+  const today = dueToday(r, now, at);
   if (r.balance.pending < -0.005) return [`Estás al día y tenés saldo a favor: ${money(s, -r.balance.pending)}.`];
   if (r.balance.pending <= 0.005) return ['Estás al día. ¡Gracias!'];
   // Con km de más, multas o cuotas, el detalle de lo que debe; si es solo alquiler, no hace falta.
-  const parts = today > 0.005 ? P.breakdown(r, now) : [];
+  const parts = today > 0.005 ? P.breakdown(r, now, at) : [];
   const detail = parts.length > 1 || parts.some((g) => g.key !== 'alquiler') ? parts.map((g) => `• ${g.label}${g.km ? ` (${g.km} km)` : ''}: ${money(s, g.amount)}`) : [];
   return [
     today > 0.005 ? `Debés hasta hoy: ${money(s, today)}.` : 'Hasta hoy estás al día.',
@@ -75,14 +76,15 @@ async function sendDue(db, { address, slug } = {}, now = nowLocal()) {
   for (const row of rows) {
     const from = minutes(timeOf(s, row.shift));
     if (nowMin < from || nowMin >= from + WINDOW_MIN) continue;
-    choferes.renew(db, row.id, now);
+    const at = choferes.chargeClock(s, now);
+    choferes.renew(db, row.id, at);
     const r = R.getReservation(db, row.id);
-    if (dueToday(r, now) <= 0.005) continue;
+    if (dueToday(r, now, at) <= 0.005) continue;
     db.prepare('UPDATE reservations SET paylink_sent_on = ? WHERE id = ?').run(day, r.id);
     try {
       const url = linkUrl(address, slug, P.link(db, r.id).pay_token);
       await whatsapp.send(db, r.customer_phone, linkText(r, s, url, now), [firstName(r), linkLines(r, s, url, now).join('\n')]);
-      log(db, r.id, 'link_pagos_enviado', `Automático: debe ${dueToday(r, now)}`);
+      log(db, r.id, 'link_pagos_enviado', `Automático: debe ${dueToday(r, now, at)}`);
       sent += 1;
     } catch (e) {
       log(db, r.id, 'link_pagos_fallido', e.message);

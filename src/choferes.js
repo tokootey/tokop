@@ -81,6 +81,15 @@ function addPeriod(at, period) {
   return fmtLocal(new Date(d.getFullYear(), d.getMonth(), d.getDate() + (period === 'dia' ? 1 : 7), d.getHours(), d.getMinutes()));
 }
 
+/**
+ * Hora con la que se decide qué jornadas ya se deben (ajuste charge_delay_hours): con 3, la de las 7:00 se suma a las 10:00 y la de las 19:00, a las 22:00.
+ * Así, al cambiar el turno, el link todavía sale con lo adeudado y sin la jornada nueva.
+ */
+function chargeClock(settings, now = nowLocal()) {
+  const hours = periodOf(settings) === 'dia' ? Number(settings.charge_delay_hours) || 0 : 0;
+  return hours > 0 ? fmtLocal(new Date(parseLocal(now).getTime() - hours * 3600000)) : now;
+}
+
 /** Cuántos períodos entran entre dos fechas (el último, aunque esté empezado, cuenta entero). */
 function periodsBetween(from, to, period) {
   let n = 0;
@@ -274,11 +283,13 @@ function restart(db, id, at, userId = null) {
     db.prepare("INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, 'inicio_corregido', ?)").run(r.id, userId, JSON.stringify({ antes: r.pickup_at, ahora: start }));
     syncReservation(db, r.id);
   });
-  renew(db, r.id, now, userId);
+  renew(db, r.id, chargeClock(settings, now), userId);
 }
 
 function renewDue(db, now = nowLocal()) {
-  if (!isChoferes(getSettings(db))) return;
+  const settings = getSettings(db);
+  if (!isChoferes(settings)) return;
+  now = chargeClock(settings, now);
   const due = db
     .prepare("SELECT id FROM reservations WHERE status = 'en_curso' AND return_at <= ? AND EXISTS (SELECT 1 FROM rental_periods p WHERE p.reservation_id = reservations.id)")
     .all(now);
@@ -371,6 +382,7 @@ function discountOffers(db, r, now = nowLocal()) {
   if (!(dayPct || weekPct) || r.status !== 'en_curso' || !r.periods.length || !isChoferes(settings)) return [];
   const { period, amountAfter } = nextAmount(db, r.id, settings);
   if (period !== 'dia') return [];
+  now = chargeClock(settings, now); // hasta que se suma la jornada nueva, "hoy" es la anterior
   const extras = r.late_fee.total + r.charges.filter((c) => c.kind !== 'descuento').reduce((a, c) => a + c.amount, 0);
   const rent = r.balance.pending - extras;
   const owed = rent >= 0 ? rent : Math.min(0, r.balance.pending); // lo que sobra paga primero las multas; recién después es saldo a favor
@@ -567,4 +579,4 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
   return { owing, license_expired, service_due: serviceDue(db, branch) };
 }
 
-module.exports = { PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, openPeriods, renew, renewDue, restart, kmReading, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, dashboardChoferes, serviceDue };
+module.exports = { chargeClock, PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, openPeriods, renew, renewDue, restart, kmReading, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, dashboardChoferes, serviceDue };

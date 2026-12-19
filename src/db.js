@@ -606,6 +606,7 @@ const DEFAULT_SETTINGS = {
   extra_pay_methods: '', // medios de pago propios de la agencia, uno por renglón: se suman a los del país al registrar un cobro
   late_fee_per_day: '0', // recargo por cada día de atraso en el pago
   late_grace_days: '0', // días de tolerancia antes de cobrar el recargo
+  charge_delay_hours: '0', // cobrando por día: horas después de empezar el turno en que la jornada se suma a lo que debe el chofer (0 = apenas empieza)
   quick_delivery: '0', // modo choferes, '1': el auto se entrega sin pedir datos del cliente ni licencia, y se entrega y recibe sin fotos obligatorias
   cash_day_discount_pct: '0', // cobrando por día: descuento (%) al chofer que paga el día en efectivo
   week_ahead_discount_pct: '0', // cobrando por día: descuento (%) al que paga 7 días por adelantado, con cualquier medio
