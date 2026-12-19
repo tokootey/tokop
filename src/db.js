@@ -674,6 +674,7 @@ const DEFAULT_SETTINGS = {
   wa_template: '',
   wa_template_cobro: '',
   wa_template_lang: 'es',
+  wa_hook_key: '', // clave de la dirección donde Meta avisa si un mensaje no se entregó; se genera sola
   // WhatsApp por Callbell (src/whatsapp.js): con la clave, los mensajes salen por la cuenta de Callbell de la agencia. Lo carga sólo el dueño de Floty.
   callbell_token: '',
   callbell_template: '', // identificador de la plantilla aprobada, con una sola variable; vacío = texto libre
@@ -737,6 +738,7 @@ function openDb(file = process.env.DB_FILE || path.join(__dirname, '..', 'data',
   if (getSetting(db, 'extra_pay_methods') === 'null') setSetting(db, 'extra_pay_methods', '');
   if (!getSetting(db, 'api_key')) setSetting(db, 'api_key', newApiKey());
   if (!getSetting(db, 'webhook_secret')) setSetting(db, 'webhook_secret', crypto.randomBytes(24).toString('hex'));
+  if (!getSetting(db, 'wa_hook_key')) setSetting(db, 'wa_hook_key', crypto.randomBytes(24).toString('hex'));
   return db;
 }
 

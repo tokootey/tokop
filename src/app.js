@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
@@ -15,12 +16,13 @@ const { fileRoutes } = require('./routes/files');
 const { importRoutes } = require('./routes/importer');
 const { statsRoutes, computeStats } = require('./routes/stats');
 const { HttpError, fail } = require('./util');
-const { zoned } = require('./db');
+const { zoned, getSetting } = require('./db');
 const { backupStatus } = require('./backup');
 const { COMPANY_FIELDS } = require('./owner-book');
 const { hotelRoutes } = require('./hotel');
 const { deliveryPublicRoutes } = require('./routes/delivery-public');
 const neopayment = require('./neopayment');
+const whatsapp = require('./whatsapp');
 const { demandExample } = require('./demand-example');
 const { log: reservationLog } = require('./reservations');
 const { auxiliarGuard, contableGuard, notesGuard } = require('./auxiliar');
@@ -87,6 +89,22 @@ function companyApi(db, { uploadsDir, company, platform }) {
   app.post('/api/public/pagos/neopayment', async (req, res) => {
     const b = req.body || {};
     await neopayment.settle(db, (b.metadatas && (b.metadatas.checkout_slug || b.metadatas.slug)) || b.slug);
+    res.json({ ok: true });
+  });
+
+  // Avisos de entrega de WhatsApp (Meta). La clave va en la dirección y también es el token de verificación.
+  const hookKey = (given) => {
+    const sha = (v) => crypto.createHash('sha256').update(String(v || '')).digest();
+    const key = getSetting(db, 'wa_hook_key');
+    return Boolean(key) && crypto.timingSafeEqual(sha(given), sha(key));
+  };
+  app.get('/api/public/whatsapp', (req, res) => {
+    if (!hookKey(req.query['hub.verify_token'])) throw new HttpError(403, 'Clave inválida');
+    res.type('text/plain').send(String(req.query['hub.challenge'] || ''));
+  });
+  app.post('/api/public/whatsapp', (req, res) => {
+    if (!hookKey(req.query.clave)) throw new HttpError(403, 'Clave inválida');
+    whatsapp.undelivered(db, req.body);
     res.json({ ok: true });
   });
 

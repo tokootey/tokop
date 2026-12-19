@@ -83,7 +83,7 @@ async function sendDue(db, { address, slug } = {}, now = nowLocal()) {
     db.prepare('UPDATE reservations SET paylink_sent_on = ? WHERE id = ?').run(day, r.id);
     try {
       const url = linkUrl(address, slug, P.link(db, r.id).pay_token);
-      await whatsapp.send(db, r.customer_phone, linkText(r, s, url, now), [firstName(r), linkLines(r, s, url, now).join('\n')]);
+      await whatsapp.send(db, r.customer_phone, linkText(r, s, url, now), [firstName(r), linkLines(r, s, url, now).join('\n')], r.id);
       log(db, r.id, 'link_pagos_enviado', `Automático: debe ${dueToday(r, now, at)}`);
       sent += 1;
     } catch (e) {
@@ -102,7 +102,7 @@ async function afterPayment(db, id, amount, now = nowLocal()) {
   const lines = [`Recibimos tu pago de ${money(s, amount)}.`, ...balanceLines(r, s, now)];
   const text = [`Hola ${firstName(r)}! ${lines[0]}`, ...lines.slice(1), s.company_name || null].filter(Boolean).join('\n');
   try {
-    await whatsapp.send(db, r.customer_phone, text, [firstName(r), lines.join('\n')]);
+    await whatsapp.send(db, r.customer_phone, text, [firstName(r), lines.join('\n')], r.id);
     log(db, r.id, 'saldo_enviado', `Después del pago de ${amount}`);
     return true;
   } catch (e) {

@@ -53,7 +53,7 @@ async function sendDue(db, now = nowLocal()) {
   let sent = 0;
   for (const r of pending(db, now, { retryFailed: false })) {
     try {
-      await whatsapp.send(db, r.customer_phone, r.text);
+      await whatsapp.send(db, r.customer_phone, r.text, null, r.id);
       mark(db, r.id, now);
       log(db, r.id, null, 'recordatorio_enviado', 'Automático, por WhatsApp');
       sent += 1;
@@ -70,7 +70,7 @@ async function sendOne(db, id, userId, now = nowLocal()) {
   const r = pending(db, now).find((x) => x.id === Number(id));
   if (!r) fail(409, 'Esta reserva ya no tiene un recordatorio para mandar');
   const api = whatsapp.configured(getSettings(db));
-  if (api) await whatsapp.send(db, r.customer_phone, r.text);
+  if (api) await whatsapp.send(db, r.customer_phone, r.text, null, r.id);
   mark(db, r.id, now);
   log(db, r.id, userId, 'recordatorio_enviado', api ? 'Por WhatsApp' : 'Con el WhatsApp de la agencia');
   return { ok: true, api };

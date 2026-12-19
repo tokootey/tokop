@@ -14,8 +14,9 @@ const configured = (s) => Boolean(s.callbell_token || (s.wa_phone_id && s.wa_tok
  * (sirve para canales por QR o dentro de las 24 h).
  * `cobro` = [nombre, estado de cuenta]: si la agencia cargó la plantilla de cobro (wa_template_cobro), sale por esa,
  * que tiene el texto fijo y las dos variables (Meta la acepta como de utilidad; una sola variable libre la pasa a marketing).
+ * `ref` = id de la reserva: Meta lo devuelve en el aviso de entrega (ver undelivered).
  */
-async function send(db, phone, text, cobro) {
+async function send(db, phone, text, cobro, ref) {
   const s = getSettings(db);
   if (s.neutral_spanish === '1') text = neutro(text || '');
   if (!configured(s)) fail(400, 'WhatsApp no está conectado');
@@ -41,6 +42,7 @@ async function send(db, phone, text, cobro) {
     : {
         messaging_product: 'whatsapp',
         to,
+        ...(ref && { biz_opaque_callback_data: String(ref) }),
         type: 'template',
         template: {
           name: vars ? s.wa_template_cobro : s.wa_template,
@@ -98,4 +100,52 @@ async function chatUrl(db, phone, name) {
   }
 }
 
-module.exports = { configured, send, chatUrl };
+/**
+ * Avisos de Meta (webhook): que acepte un mensaje no quiere decir que lo entregue. Los que no llegan quedan en el historial de la reserva, con el motivo.
+ */
+function undelivered(db, body) {
+  const list = (v) => (Array.isArray(v) ? v : []);
+  for (const entry of list(body && body.entry)) {
+    for (const change of list(entry && entry.changes)) {
+      for (const st of list(change && change.value && change.value.statuses)) {
+        if (!st || st.status !== 'failed' || !/^\d{1,15}$/.test(st.biz_opaque_callback_data || '')) continue;
+        const e = list(st.errors)[0] || {};
+        const why = [(e.error_data && e.error_data.details) || e.message || e.title || 'sin motivo', e.code && `(${e.code})`].filter(Boolean).join(' ');
+        db.prepare("INSERT INTO reservation_log (reservation_id, action, detail) SELECT id, 'whatsapp_no_entregado', ? FROM reservations WHERE id = ?").run(String(why).slice(0, 300), Number(st.biz_opaque_callback_data));
+      }
+    }
+  }
+}
+
+/** Le pregunta a Meta si el número puede mandar y, si no, por qué. Devuelve { ok, problems }. */
+async function check(db) {
+  const s = getSettings(db);
+  if (!s.wa_phone_id || !s.wa_token) fail(400, 'WhatsApp no está conectado');
+  const call = async (path, method = 'GET') => {
+    let res;
+    try {
+      res = await fetch(`https://graph.facebook.com/v21.0/${path}`, { method, headers: { Authorization: `Bearer ${s.wa_token}` }, signal: AbortSignal.timeout(15000) });
+    } catch {
+      fail(502, 'No se pudo conectar con WhatsApp. Probá de nuevo.');
+    }
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, data, error: (data.error && data.error.message) || `error ${res.status}` };
+  };
+  const r = await call(`${encodeURIComponent(s.wa_phone_id)}?fields=health_status`);
+  if (!r.ok) return { ok: false, problems: [r.error] };
+  const health = r.data.health_status || {};
+  const entities = health.entities || [];
+  const problems = entities.flatMap((x) => [
+    ...(x.errors || []).map((e) => `${x.entity_type}: ${[e.error_description, e.possible_solution, e.error_code && `(${e.error_code})`].filter(Boolean).join(' ')}`),
+    ...(x.additional_info || []).map((i) => `${x.entity_type}: ${i}`),
+  ]);
+  // Sin esta suscripción Meta no manda los avisos de entrega de la cuenta. Repetirla no cambia nada.
+  const waba = entities.find((x) => x.entity_type === 'WABA');
+  if (waba) {
+    const sub = await call(`${encodeURIComponent(waba.id)}/subscribed_apps`, 'POST');
+    if (!sub.ok) problems.push(`Avisos de entrega: ${sub.error}`);
+  }
+  return { ok: health.can_send_message === 'AVAILABLE', problems };
+}
+
+module.exports = { configured, send, chatUrl, undelivered, check };
