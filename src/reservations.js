@@ -1018,8 +1018,7 @@ function addPayment(db, id, input, userId) {
     // En efectivo puede pagar una parte: el descuento es sobre lo que pagó. La semana adelantada se paga entera.
     if (offer.key !== 'dia' && rent < offer.net - 0.005) fail(400, `Para ese descuento tiene que pagar ${offer.net}`);
   }
-  // Si está atrasado, lo de antes no lleva descuento: solo lo que paga del día de hoy.
-  const discount = offer && offer.key === 'dia' && rent < offer.net - 0.005 ? { ...offer, discount: round2((Math.max(0, rent - (offer.arrears || 0)) * offer.pct) / 100) } : offer;
+  const discount = offer && offer.key === 'dia' && rent < offer.net - 0.005 ? { ...offer, discount: round2((rent * offer.pct) / 100) } : offer;
   // Una garantía de antes del ajuste no entró en la caja: su devolución tampoco sale (salvo en efectivo, como siempre).
   const counted = r.payments.reduce((a, p) => a + (p.checkin !== 0 ? 0 : p.kind === 'garantia' ? p.amount : -p.amount), 0);
   const mark = (k) => (!auto || !k.includes('garantia') ? null : checkin ? 1 : k === 'garantia' || counted >= amount - 0.005 ? 0 : null);
