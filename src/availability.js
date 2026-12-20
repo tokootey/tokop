@@ -23,6 +23,13 @@ const inList = (arr) => arr.map((s) => `'${s}'`).join(',');
 const notReceived = (r = 'reservations') => `NOT EXISTS (SELECT 1 FROM contracts k WHERE k.reservation_id = ${r}.id AND k.received_at IS NOT NULL)`;
 
 /**
+ * Hasta cuándo ocupa el auto una reserva (va con `> ?` de la fecha de retiro pedida). Con el calendario de asignaciones (shift_board)
+ * los alquileres se renuevan solos: el que está en curso ocupa su turno hasta que lo devuelven, no hasta el fin de la jornada cargada.
+ * shortcut: el cupo por categoría (categoryAvailability) sigue contando por fecha; qué auto está libre lo deciden las dos funciones que usan esto.
+ */
+const busyUntil = (db) => (getSetting(db, 'shift_board') === '1' ? "CASE WHEN status = 'en_curso' THEN '9999' ELSE return_at END" : 'return_at');
+
+/**
  * Rango que hay que mirar para respetar el intervalo entre un alquiler y el siguiente (lavado, revisión):
  * se estira para los dos lados, así no se pega ni al alquiler anterior ni al siguiente.
  * shortcut: cuenta desde la devolución pactada, no desde la real. Si hace falta, sumar las devoluciones reales al control.
@@ -46,7 +53,7 @@ function availableVehicles(db, { category_id, pickup_at, return_at, exclude_rese
          AND v.id NOT IN (
            SELECT vehicle_id FROM reservations
            WHERE vehicle_id IS NOT NULL AND status IN (${inList(blocking(db))})
-             AND pickup_at < ? AND return_at > ? AND id <> ? AND ${notReceived()}
+             AND pickup_at < ? AND ${busyUntil(db)} > ? AND id <> ? AND ${notReceived()}
              AND (? IS NULL OR shift IS NULL OR shift = ?)
          )
        ORDER BY v.plate`,
@@ -63,7 +70,7 @@ function isVehicleFree(db, { vehicle_id, pickup_at, return_at, exclude_reservati
   const clash = db
     .prepare(
       `SELECT 1 FROM reservations WHERE vehicle_id = ? AND status IN (${inList(blocking(db))})
-       AND pickup_at < ? AND return_at > ? AND id NOT IN (${skip.map(() => '?').join(',')}) AND ${notReceived()}
+       AND pickup_at < ? AND ${busyUntil(db)} > ? AND id NOT IN (${skip.map(() => '?').join(',')}) AND ${notReceived()}
        AND (? IS NULL OR shift IS NULL OR shift = ?) LIMIT 1`, // con turnos, el de la mañana y el de la noche comparten el auto
     )
     .get(vehicle_id, to, from, ...skip, shift || null, shift || null);
