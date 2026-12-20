@@ -6,6 +6,7 @@ const { openDb, setSetting } = require('../src/db');
 const R = require('../src/reservations');
 const C = require('../src/choferes');
 const T = require('../src/turnos');
+const { availableVehicles, isVehicleFree } = require('../src/availability');
 const { computeStats } = require('../src/routes/stats');
 const { fmtLocal, nowLocal, parseLocal } = require('../src/util');
 
@@ -42,6 +43,24 @@ test('el calendario dice quién tiene cada turno, qué está libre y qué está 
   assert.equal(f.cell('AA 1', 'manana', day(-4)).state, 'libre', 'antes de empezar');
   setSetting(f.db, 'shift_board', '0');
   assert.throws(() => T.board(f.db, {}), /no tiene activado/);
+});
+
+test('nueva reserva: ofrece solo los autos que tienen ese turno libre, aunque la jornada cargada del otro chofer termine antes', () => {
+  const f = fleet();
+  const a = f.car('AA 1');
+  const b = f.car('AA 2');
+  const ana = f.rent(a, 'Ana', 'manana');
+  const next = { pickup_at: `${day(3)}T07:00`, return_at: `${day(9)}T19:00` };
+  const free = (shift) => availableVehicles(f.db, { category_id: 1, ...next, shift }).map((v) => v.plate);
+  assert.deepEqual([free('manana'), free('noche'), free(null)], [['AA 2'], ['AA 1', 'AA 2'], ['AA 2']]);
+  assert.throws(() => R.createReservation(f.db, { customer_id: f.who('Beto'), category_id: 1, vehicle_id: a, ...next, shift: 'manana' }), /no está disponible/);
+  assert.equal(isVehicleFree(f.db, { vehicle_id: b, ...next, shift: 'manana' }), true);
+  T.dropOut(f.db, ana, { reason: 'Se va', km: 1000, fuel: 8 });
+  assert.deepEqual(free('manana'), ['AA 1', 'AA 2'], 'al dar de baja queda libre');
+  const c = f.rent(a, 'Caro', 'manana');
+  setSetting(f.db, 'shift_board', '0');
+  assert.deepEqual(free('manana'), ['AA 1', 'AA 2'], 'sin el calendario, como siempre');
+  assert.ok(c);
 });
 
 test('baja: pide el motivo, deja el turno libre y no toca al del otro turno', () => {

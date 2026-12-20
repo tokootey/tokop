@@ -5119,7 +5119,6 @@ async function shiftBoard(view, highlight) {
   const FILTERS = { todos: ['Todos', () => true], libres: ['Con turno libre', free], taller: ['En taller', (v) => ['mantenimiento', 'fuera_servicio'].includes(v.status)] };
   const d = new Date(`${b.date}T12:00`);
   const canWrite = !isContable();
-  const past = b.date < b.today;
   const menu = (v, shift, c) => {
     const live = c.status === 'en_curso';
     const open = `#/reservas/${c.id}`;
@@ -5141,7 +5140,7 @@ async function shiftBoard(view, highlight) {
     const tag = `<span class="sb-tag">${title}</span>`;
     if (c.state === 'taller') return `<div class="sb-cell taller">${tag}<b>${v.status === 'mantenimiento' ? 'En taller' : 'Fuera de servicio'}</b></div>`;
     if (c.state === 'libre')
-      return `<div class="sb-cell libre">${tag}<b>Libre</b>${past || !canWrite ? '' : `<a class="sb-add" href="#/reservas/nueva?vehiculo=${v.id}&desde=${b.date}&hasta=${localISO(addDays(d, 7)).slice(0, 10)}&turno=${shift}" aria-label="Asignar ${esc(v.plate)}, ${title.toLowerCase()} de ${hours}">+ Asignar</a>`}</div>`;
+      return `<div class="sb-cell libre">${tag}<b>Libre</b>${!canWrite ? '' : `<a class="sb-add" href="#/reservas/nueva?vehiculo=${v.id}&desde=${b.date}&hasta=${localISO(addDays(d, 7)).slice(0, 10)}&turno=${shift}" aria-label="Asignar ${esc(v.plate)}, ${title.toLowerCase()} de ${hours}">+ Asignar</a>`}</div>`;
     const small = c.cover ? `Cubre a <a href="#/reservas/${c.id}">${esc(c.name)}</a> · hasta el ${fmtD(c.cover.to_date).slice(0, 5)}` : c.state === 'reservado' ? `Reservado · ${c.status === 'pendiente' ? 'sin confirmar' : 'todavía no se llevó el auto'}` : c.shift ? '' : 'Auto entero';
     return `<div class="sb-cell ${c.state}${String(c.id) === highlight ? ' just-made' : ''}">${tag}<span class="sb-who"><a href="#/reservas/${c.cover ? c.cover.cover_id : c.id}"><b>${esc(c.cover ? c.cover.name : c.name)}</b></a>${small ? `<small>${small}</small>` : ''}</span>${canWrite ? menu(v, shift, c) : ''}</div>`;
   };
