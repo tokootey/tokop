@@ -607,6 +607,9 @@ const DEFAULT_SETTINGS = {
   late_fee_per_day: '0', // recargo por cada día de atraso en el pago
   late_grace_days: '0', // días de tolerancia antes de cobrar el recargo
   charge_delay_hours: '0', // cobrando por día: horas después de empezar el turno en que la jornada se suma a lo que debe el chofer (0 = apenas empieza)
+  shift_board: '0', // choferes por turnos, '1': el calendario muestra quién tiene cada auto de día y de noche, y desde ahí se asigna, se cambia de turno, se pone un cubre y se da de baja (turnos.js)
+  cover_rate: '0', // lo que paga por día un chofer que cubre a otro (0 = sin cubres); el titular paga la diferencia
+  cover_weekend_rate: '0', // lo mismo, de viernes a domingo (0 = igual que los demás días)
   quick_delivery: '0', // modo choferes, '1': el auto se entrega sin pedir datos del cliente ni licencia, y se entrega y recibe sin fotos obligatorias
   cash_day_discount_pct: '0', // cobrando por día: descuento (%) al chofer que paga el día en efectivo
   week_ahead_discount_pct: '0', // cobrando por día: descuento (%) al que paga 7 días por adelantado, con cualquier medio
@@ -746,6 +749,10 @@ function openDb(file = process.env.DB_FILE || path.join(__dirname, '..', 'data',
 function migrate(db) {
   const has = (table, col) => db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col);
   // Movimientos anulados (ajuste payment_tools): la fila sale de payments, así ninguna cuenta la suma, y queda acá con quién la anuló y por qué.
+  // Cubres (turnos.js): quién maneja unos días en lugar del titular. cover_id es la reserva con lo que paga el que cubre.
+  db.exec(`CREATE TABLE IF NOT EXISTS shift_covers (id INTEGER PRIMARY KEY, reservation_id INTEGER NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
+    cover_id INTEGER NOT NULL REFERENCES reservations(id) ON DELETE CASCADE, from_date TEXT NOT NULL, to_date TEXT NOT NULL, created_by INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE INDEX IF NOT EXISTS ix_shift_covers ON shift_covers(reservation_id);`);
   db.exec(`CREATE TABLE IF NOT EXISTS payments_voided (id INTEGER PRIMARY KEY, payment_id INTEGER, reservation_id INTEGER NOT NULL REFERENCES reservations(id) ON DELETE CASCADE,
     kind TEXT NOT NULL, method TEXT, amount REAL NOT NULL, reference TEXT, notes TEXT, branch_id INTEGER, created_by INTEGER, created_at TEXT,
     voided_by INTEGER, voided_at TEXT DEFAULT CURRENT_TIMESTAMP, reason TEXT)`);

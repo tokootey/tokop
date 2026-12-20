@@ -139,16 +139,22 @@ function lateFee(periods, payments, settings, now = nowLocal()) {
   return { total: round2(days * perDay), days };
 }
 
+/** Lo que baja lo que debe del alquiler sin ser plata suya: un descuento por forma de pago o el día que paga un cubre. */
+const isCredit = (c) => c.kind === 'descuento' || c.kind === 'cubre';
+
 /** Los pagos traen la hora del servidor en UTC ("2026-11-02 15:00:00"): se pasa a la hora local, como los períodos. */
 const paymentsLocal = (payments) => payments.map((p) => ({ ...p, at: fmtLocal(toAgency(new Date(`${String(p.created_at).replace(' ', 'T')}Z`))) }));
 
 /** Períodos, cargos (multas, km extra) y recargo por atraso de una reserva: los usa getReservation. */
 function rentalExtras(db, r) {
-  if (r.status === 'en_curso') syncPlans(db, r.id);
+  if (r.status === 'en_curso') {
+    syncPlans(db, r.id);
+    syncCovers(db, r.id);
+  }
   const periods = db.prepare('SELECT * FROM rental_periods WHERE reservation_id = ? ORDER BY n').all(r.id);
   const charges = db.prepare('SELECT * FROM rental_charges WHERE reservation_id = ? ORDER BY date, id').all(r.id);
   // Un descuento por forma de pago cubre el alquiler igual que la plata: si no, el que pagó con descuento figuraría atrasado.
-  const discounts = charges.filter((c) => c.kind === 'descuento').map((c) => ({ kind: 'pago', amount: -c.amount, created_at: c.created_at }));
+  const discounts = charges.filter(isCredit).map((c) => ({ kind: 'pago', amount: -c.amount, created_at: c.created_at }));
   const late = periods.length ? lateFee(periods, paymentsLocal([...r.payments, ...discounts]), getSettings(db)) : { total: 0, days: 0 };
   const plans = db.prepare('SELECT id, description, total, installments, start_date, charged, cancelled_at FROM payment_plans WHERE reservation_id = ? ORDER BY id').all(r.id);
   return { periods, charges, late_fee: late, shift_km: shiftKm(db, r, periods), plans };
@@ -383,7 +389,7 @@ function discountOffers(db, r, now = nowLocal()) {
   const { period, amountAfter } = nextAmount(db, r.id, settings);
   if (period !== 'dia') return [];
   now = chargeClock(settings, now); // hasta que se suma la jornada nueva, "hoy" es la anterior
-  const extras = r.late_fee.total + r.charges.filter((c) => c.kind !== 'descuento').reduce((a, c) => a + c.amount, 0);
+  const extras = r.late_fee.total + r.charges.filter((c) => !isCredit(c)).reduce((a, c) => a + c.amount, 0);
   const rent = r.balance.pending - extras;
   const owed = rent >= 0 ? rent : Math.min(0, r.balance.pending); // lo que sobra paga primero las multas; recién después es saldo a favor
   let credit = r.periods.reduce((a, p) => a + p.amount, 0) - owed;
@@ -501,6 +507,37 @@ function syncPlans(db, reservationId, today = nowLocal().slice(0, 10)) {
 }
 
 /** Cortar un plan: dejan de sumarse cuotas; las que ya se sumaron quedan. */
+const coverRef = (id) => `Cubre #${id}`;
+/** Días que maneja un cubre (turnos.js): cuando se suma la jornada, se le descuenta al titular lo que paga el que cubre, sin pasar el precio de ese día. */
+function syncCovers(db, reservationId, now = nowLocal()) {
+  const covers = db.prepare('SELECT s.*, c.full_name FROM shift_covers s JOIN reservations r ON r.id = s.cover_id JOIN customers c ON c.id = r.customer_id WHERE s.reservation_id = ?').all(reservationId);
+  if (!covers.length) return;
+  const settings = getSettings(db);
+  const at = chargeClock(settings, now);
+  const rate = Number(settings.cover_rate) || 0;
+  const weekend = Number(settings.cover_weekend_rate) || rate;
+  const put = db.prepare(
+    "INSERT INTO rental_charges (reservation_id, kind, date, reference, description, amount) SELECT ?, 'cubre', ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM rental_charges WHERE reservation_id = ? AND kind = 'cubre' AND reference = ? AND date = ?)",
+  );
+  for (const k of covers) {
+    const days = db.prepare('SELECT start_at, amount, n FROM rental_periods WHERE reservation_id = ? AND amount > 0 AND substr(start_at, 1, 10) BETWEEN ? AND ?').all(reservationId, k.from_date, k.to_date);
+    for (const p of days) {
+      if (p.start_at > (p.n > 1 ? at : now)) continue;
+      const date = p.start_at.slice(0, 10);
+      const amount = Math.min(p.amount, isWeekend(parseLocal(p.start_at).getDay(), 5) ? weekend : rate);
+      if (amount > 0) put.run(reservationId, date, coverRef(k.id), `Lo paga ${k.full_name}`, -amount, reservationId, coverRef(k.id), date);
+    }
+  }
+}
+
+/** Primera jornada de un alquiler que cambia de turno el mismo día en que empezó. */
+function firstPeriod(db, id, start) {
+  const settings = getSettings(db);
+  const r = db.prepare('SELECT r.*, c.daily_rate, c.weekly_rate, c.monthly_rate FROM reservations r JOIN categories c ON c.id = r.category_id WHERE r.id = ?').get(id);
+  const rate = rentalRate(db, r, 'dia', settings);
+  db.prepare('INSERT INTO rental_periods (reservation_id, n, start_at, end_at, amount) VALUES (?, 1, ?, ?, ?)').run(id, start, addPeriod(start, 'dia'), rate ? rate(start) : periodRate(r, 'dia'));
+}
+
 function cancelPlan(db, r, planId, userId) {
   const c = db.prepare('UPDATE payment_plans SET cancelled_at = ? WHERE id = ? AND reservation_id = ? AND cancelled_at IS NULL').run(nowLocal(), Number(planId), r.id);
   if (!c.changes) fail(404, 'Plan inexistente');
@@ -566,7 +603,7 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
     .map((r) => {
       // Días que debe: lo pendiente del alquiler (sin recargos ni multas) sobre el precio del último período (con días a distinto precio es aproximado).
       const day = r.periods.map((p) => p.amount).filter((a) => a > 0).pop() || 0; // el último día que se cobró: los libres valen 0
-      const rent = r.balance.pending - r.late_fee.total - r.charges.filter((c) => c.kind !== 'descuento').reduce((a, c) => a + c.amount, 0);
+      const rent = r.balance.pending - r.late_fee.total - r.charges.filter((c) => !isCredit(c)).reduce((a, c) => a + c.amount, 0);
       // Pagando cada 12 horas, dos turnos son un día.
       const last = r.periods[r.periods.length - 1];
       const perDay = last && parseLocal(last.end_at) - parseLocal(last.start_at) < DAY / 2 + 3600000 ? 2 : 1;
@@ -580,4 +617,4 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
   return { owing, license_expired, service_due: serviceDue(db, branch) };
 }
 
-module.exports = { chargeClock, PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, openPeriods, renew, renewDue, restart, kmReading, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, dashboardChoferes, serviceDue };
+module.exports = { coverRef, firstPeriod, isCredit, syncReservation, chargeClock, PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, openPeriods, renew, renewDue, restart, kmReading, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, dashboardChoferes, serviceDue };

@@ -1423,7 +1423,7 @@ function buildStatementPdf(r, d) {
   });
   // Las garantías no son pagos del alquiler: no van.
   const rows = r.payments.filter((p) => p.kind === 'pago' || p.kind === 'devolucion').map((p) => ({ at: stampLocal(p.created_at), what: `${PAYMENT_KINDS[p.kind]} · ${p.method}`, amount: p.kind === 'pago' ? p.amount : -p.amount }));
-  const discounts = r.charges.filter((c) => c.kind === 'descuento').map((c) => ({ at: c.date, what: `Descuento · ${c.description}`, amount: -c.amount }));
+  const discounts = r.charges.filter((c) => c.kind === 'descuento' || c.kind === 'cubre').map((c) => ({ at: c.date, what: `${c.kind === 'cubre' ? 'Cubre' : 'Descuento'} · ${c.description}`, amount: -c.amount }));
   const paid = [...rows, ...discounts].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   table({
     ...base,
@@ -2212,7 +2212,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
   let to = dayAt10(pre.get('hasta')) || addDays(from, choferesMode() ? 7 : 3);
   // Con turnos, el horario lo pone el turno: noche sale 19:00 y vuelve 7:00 del último día.
   const shifts = payModes();
-  let shift = shifts ? 'manana' : '';
+  let shift = shifts ? (pre.get('turno') === 'noche' ? 'noche' : 'manana') : '';
   const fitShift = (n) => {
     if (!shift) return (to = addDays(from, n));
     const [out, back] = SHIFT_HOURS[shift];
@@ -2314,6 +2314,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
     const list = state.categories.filter((c) => c.active && (!shift || isNightTariff(c) === (shift === 'noche')));
     form.tariff.innerHTML = `<option value="">${shift === 'noche' ? 'Elegí la tarifa de noche' : 'La del auto'}</option>${list.map((c) => `<option value="${c.id}">${esc(c.code)} · ${money(c.daily_rate)}${c.weekend_rate > 0 ? ` (${weekendText(c)})` : ''}</option>`).join('')}`;
   };
+  if (shifts) form.shift.value = shift;
   paintTariffs();
   const noTariff = () => shift === 'noche' && !form.tariff.value;
   const tariff = () => shifts && state.categories.find((x) => x.id === Number(form.tariff.value));
@@ -4214,6 +4215,10 @@ const LOG_LABEL = {
   vehiculo_intercambiado: 'Auto intercambiado',
   entregado: 'Auto entregado',
   devuelto: 'Auto devuelto',
+  baja: 'Baja del chofer',
+  turno_cambiado: 'Pasó a otro turno',
+  cubre_asignado: 'Cubre asignado',
+  cubre_terminado: 'Cubre terminado',
   extendida: 'Alquiler extendido',
   lugares_cambiados: 'Lugar de retiro o devolución cambiado',
   nota: 'Nota',
@@ -4717,7 +4722,7 @@ const PAYMENT_KINDS = { pago: 'Pago', devolucion: 'Devolución de dinero', garan
 function rentalCardHtml(r) {
   const open = r.status === 'en_curso';
   if (!r.periods.length && !r.charges.length && !(choferesMode() && open)) return '';
-  const kindLabel = { multa: 'Multa', otro: 'Cargo', km: '', descuento: 'Descuento', cuota: '' };
+  const kindLabel = { multa: 'Multa', otro: 'Cargo', km: '', descuento: 'Descuento', cubre: 'Cubre', cuota: '' };
   const plans = (r.plans || []).filter((p) => !p.cancelled_at && p.charged < p.installments);
   const km = r.shift_km;
   return `<div class="card"><h2>Alquiler por ${periodWord(1)}</h2>
@@ -4749,7 +4754,7 @@ function rentalCardHtml(r) {
             .map(
               (x) =>
                 `<tr><td>${fmtD(x.date)} · ${esc([kindLabel[x.kind] ?? x.kind, x.description].filter(Boolean).join(' '))}${x.reference ? ` <small class="muted">${esc(x.reference)}</small>` : ''}</td>
-                <td class="right nowrap">${money(x.amount)}${isAdmin() && x.kind !== 'descuento' && (settingOn('driver_charges') || settingOn('contract_fixes')) && !(r.contract && r.contract.closed_at) ? ` <button class="btn small no-print" type="button" data-edit-charge="${x.id}">Corregir</button>` : ''}${isAdmin() ? ` <button class="btn small danger no-print" type="button" data-del-charge="${x.id}" aria-label="Borrar cargo">×</button>` : ''}</td></tr>`,
+                <td class="right nowrap">${money(x.amount)}${isAdmin() && !['descuento', 'cubre'].includes(x.kind) && (settingOn('driver_charges') || settingOn('contract_fixes')) && !(r.contract && r.contract.closed_at) ? ` <button class="btn small no-print" type="button" data-edit-charge="${x.id}">Corregir</button>` : ''}${isAdmin() && x.kind !== 'cubre' ? ` <button class="btn small danger no-print" type="button" data-del-charge="${x.id}" aria-label="Borrar cargo">×</button>` : ''}</td></tr>`,
             )
             .join('')}</tbody></table>`
         : '<p class="muted">Sin multas ni cargos.</p>'
@@ -5092,8 +5097,191 @@ const planAsList = () => {
     return false;
   }
 };
+/* Ajuste shift_board (choferes por turnos): un renglón por auto, con su chofer de día y el de noche. */
+const boardOn = () => payModes() && settingOn('shift_board') && !isAux();
+let boardDate = '';
+let boardFilter = 'todos';
+// La vista semanal de siempre sigue disponible; se recuerda en este navegador.
+const boardWeek = (set) => {
+  try {
+    if (set !== undefined) localStorage.setItem('floty-turnos-semana', set ? '1' : '');
+    return localStorage.getItem('floty-turnos-semana') === '1';
+  } catch {
+    return false;
+  }
+};
+const SHIFT_TITLE = { manana: ['Día', '7:00 a 19:00'], noche: ['Noche', '19:00 a 7:00'] };
+
+async function shiftBoard(view, highlight) {
+  if (highlight) boardDate = (await GET(`/reservations/${highlight}`)).pickup_at.slice(0, 10);
+  const b = await GET(`/planning/shifts?date=${boardDate}${branchQS('&')}`);
+  const free = (v) => v.manana.state === 'libre' || v.noche.state === 'libre';
+  const FILTERS = { todos: ['Todos', () => true], libres: ['Con turno libre', free], taller: ['En taller', (v) => ['mantenimiento', 'fuera_servicio'].includes(v.status)] };
+  const d = new Date(`${b.date}T12:00`);
+  const canWrite = !isContable();
+  const past = b.date < b.today;
+  const menu = (v, shift, c) => {
+    const live = c.status === 'en_curso';
+    const open = `#/reservas/${c.id}`;
+    const items = [
+      `<button type="button" data-go="${open}${live ? '?accion=pay' : ''}">${live ? 'Cobrar' : 'Ver reserva'}</button>`,
+      live ? `<button type="button" data-go="${open}">Ver alquiler</button>` : '',
+      c.status === 'confirmada' ? `<button type="button" data-go="${open}?accion=checkout">Entregar el auto</button>` : '',
+      live && c.shift ? '<button type="button" data-do="move">Cambiar de turno</button>' : '',
+      live ? `<button type="button" data-go="${open}?accion=changeCar">Cambiar de auto</button>` : c.status === 'finalizada' ? '' : `<button type="button" data-go="${open}?accion=assign">Cambiar de auto</button>`,
+      live && c.shift && !c.cover && Number(state.settings.cover_rate) > 0 ? '<button type="button" data-do="cover">Asignar un cubre</button>' : '',
+      c.cover ? `<button type="button" data-go="#/reservas/${c.cover.cover_id}?accion=pay">Cobrarle al cubre</button><button type="button" data-do="endCover">Terminar o quitar el cubre</button>` : '',
+      c.status === 'finalizada' ? '' : '<button type="button" class="danger" data-do="drop">Dar de baja</button>',
+    ];
+    return `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(c.name)}">⋯</summary><div class="menu-list" data-car="${v.id}" data-shift="${shift}">${items.join('')}</div></details>`;
+  };
+  const cell = (v, shift) => {
+    const c = v[shift];
+    const [title, hours] = SHIFT_TITLE[shift];
+    const tag = `<span class="sb-tag">${title}</span>`;
+    if (c.state === 'taller') return `<div class="sb-cell taller">${tag}<b>${v.status === 'mantenimiento' ? 'En taller' : 'Fuera de servicio'}</b></div>`;
+    if (c.state === 'libre')
+      return `<div class="sb-cell libre">${tag}<b>Libre</b>${past || !canWrite ? '' : `<a class="sb-add" href="#/reservas/nueva?vehiculo=${v.id}&desde=${b.date}&hasta=${localISO(addDays(d, 7)).slice(0, 10)}&turno=${shift}" aria-label="Asignar ${esc(v.plate)}, ${title.toLowerCase()} de ${hours}">+ Asignar</a>`}</div>`;
+    const small = c.cover ? `Cubre a <a href="#/reservas/${c.id}">${esc(c.name)}</a> · hasta el ${fmtD(c.cover.to_date).slice(0, 5)}` : c.state === 'reservado' ? `Reservado · ${c.status === 'pendiente' ? 'sin confirmar' : 'todavía no se llevó el auto'}` : c.shift ? '' : 'Auto entero';
+    return `<div class="sb-cell ${c.state}${String(c.id) === highlight ? ' just-made' : ''}">${tag}<span class="sb-who"><a href="#/reservas/${c.cover ? c.cover.cover_id : c.id}"><b>${esc(c.cover ? c.cover.name : c.name)}</b></a>${small ? `<small>${small}</small>` : ''}</span>${canWrite ? menu(v, shift, c) : ''}</div>`;
+  };
+  const list = b.vehicles.filter(FILTERS[boardFilter][1]);
+  view.innerHTML = `
+    <div class="page-head"><h1>Asignaciones</h1>
+      <div class="actions"><button class="btn" data-week>Ver semana</button><button class="btn" data-day="-1" aria-label="Día anterior">◀</button><input type="date" data-date aria-label="Fecha" value="${b.date}"/><button class="btn" data-day="1" aria-label="Día siguiente">▶</button>${b.date === b.today ? '' : '<button class="btn" data-day="0">Hoy</button>'}${canWrite ? '<a class="btn primary" href="#/reservas/nueva">+ Nueva asignación</a>' : ''}</div></div>
+    <div class="chips" role="group" aria-label="Mostrar" style="margin-bottom:12px">${Object.entries(FILTERS).map(([k, [label, f]]) => `<button type="button" class="chip${k === boardFilter ? ' on' : ''}" data-filter="${k}" aria-pressed="${k === boardFilter}">${label} (${b.vehicles.filter(f).length})</button>`).join('')}</div>
+    <div class="legend" style="margin-bottom:10px"><span style="--c:#12965c">Asignado</span><span style="--c:#d1373a">Libre</span><span style="--c:#4aa3f0">Cubre</span><span style="--c:#8b94a6">Reservado</span><span style="--c:#e0a100">En taller</span></div>
+    <div class="shift-board">
+      <div class="sb-row sb-head"><div>Auto</div>${Object.values(SHIFT_TITLE).map(([t, h]) => `<div><b>${t}</b> · ${h}</div>`).join('')}</div>
+      ${list.map((v) => `<div class="sb-row"><div class="sb-car"><b>${esc([v.brand, v.model].filter(Boolean).join(' '))}</b><small>${esc(v.plate)} · ${esc(v.category_name)}</small></div>${cell(v, 'manana')}${cell(v, 'noche')}</div>`).join('') || '<p class="muted" style="padding:16px">No hay autos para mostrar.</p>'}
+    </div>`;
+  const go = (date) => {
+    boardDate = date;
+    if (highlight) location.hash = '#/planning';
+    else route();
+  };
+  $('[data-week]', view).addEventListener('click', () => {
+    boardWeek(true);
+    route();
+  });
+  $('[data-date]', view).addEventListener('change', (e) => e.target.value && go(e.target.value));
+  $$('[data-day]', view).forEach((x) => x.addEventListener('click', () => go(x.dataset.day === '0' ? '' : localISO(addDays(d, Number(x.dataset.day))).slice(0, 10))));
+  $$('[data-filter]', view).forEach((x) =>
+    x.addEventListener('click', () => {
+      boardFilter = x.dataset.filter;
+      route();
+    }),
+  );
+  $$('[data-go]', view).forEach((x) => x.addEventListener('click', () => (location.hash = x.dataset.go)));
+  $$('[data-do]', view).forEach((x) =>
+    x.addEventListener('click', () => {
+      const { car, shift } = x.parentElement.dataset;
+      const v = b.vehicles.find((y) => y.id === Number(car));
+      run(() => SHIFT_ACTIONS[x.dataset.do](v, v[shift], shift, b));
+    }),
+  );
+  $('.just-made', view)?.scrollIntoView({ block: 'center' });
+}
+
+const SHIFT_ACTIONS = {
+  move: (v, c, shift, b) => {
+    const to = shift === 'manana' ? 'noche' : 'manana';
+    const [title, hours] = SHIFT_TITLE[to];
+    const tariffs = state.categories.filter((x) => x.active && isNightTariff(x) === (to === 'noche'));
+    const tomorrow = localISO(addDays(new Date(`${b.today}T12:00`), 1)).slice(0, 10);
+    openModal(
+      `Cambiar de turno · ${c.name}`,
+      `<p style="margin-top:0">Pasa al turno <b>${title.toLowerCase()}</b> (${hours}) con el mismo auto, ${esc(v.plate)}. La cuenta y los pagos siguen igual.</p>${formHtml(
+        [
+          { name: 'from', label: 'Desde cuándo', type: 'select', required: true, options: [[tomorrow, `Mañana ${fmtD(tomorrow)}`], [b.today, `Hoy ${fmtD(b.today)} (la jornada de hoy se cambia por la del turno nuevo)`]] },
+          { name: 'tariff', label: 'Tarifa del turno nuevo', type: 'select', required: to === 'noche', options: [...(to === 'noche' ? [['', 'Elegí la tarifa de noche']] : []), ...tariffs.map((x) => [x.id, `${x.code} · ${money(x.daily_rate)}${x.weekend_rate > 0 ? ` (${weekendText(x)})` : ''}`])] },
+        ],
+        { from: tomorrow },
+        'Cambiar de turno',
+      )}`,
+      async (d) => {
+        const t = tariffs.find((x) => x.id === Number(d.tariff));
+        await POST(`/reservations/${c.id}/move-shift`, { from: d.from, ...(t ? { day_rate: t.daily_rate, weekend_rate: t.weekend_rate, weekend_from: t.weekend_from } : {}) });
+        toast(`${c.name} pasó al turno ${title.toLowerCase()}`);
+        route();
+      },
+    );
+    if (to === 'manana') $('#modal-body [name=tariff]').options[0].text = 'La del auto';
+  },
+  cover: async (v, c, shift, b) => {
+    const people = (await GET('/customers')).filter((x) => x.full_name !== c.name && !x.blocked_reason);
+    const base = Number(state.settings.cover_rate);
+    const weekend = Number(state.settings.cover_weekend_rate) || base;
+    const first = b.date < b.today ? b.today : b.date;
+    openModal(
+      `Asignar un cubre · ${c.name}`,
+      `<p style="margin-top:0">Otro chofer maneja ${esc(v.plate)} en el turno ${SHIFT_TITLE[shift][0].toLowerCase()} por unos días. Paga ${money(base)} por día${weekend === base ? '' : ` (${money(weekend)} de viernes a domingo)`} y ${esc(c.name)} paga la diferencia.</p>${formHtml(
+        [
+          { name: 'customer_id', label: 'Quién cubre', type: 'select', required: true, full: true, options: [['', 'Elegí al chofer'], ...people.map((x) => [x.id, [x.full_name, x.doc_number].filter(Boolean).join(' · ')])] },
+          { name: 'from', label: 'Desde', type: 'date', required: true },
+          { name: 'to', label: 'Hasta (inclusive)', type: 'date', required: true },
+          { type: 'html', html: '<p class="full notice" style="margin:0" role="status" data-cover-total></p>' },
+        ],
+        { from: first, to: first },
+        'Asignar el cubre',
+      )}<p class="muted" style="margin-bottom:0">¿No está en la lista? <a href="#/clientes">Cargalo primero en Clientes</a>.</p>`,
+      async (d) => {
+        await POST(`/reservations/${c.id}/covers`, { customer_id: Number(d.customer_id), from: d.from, to: d.to });
+        toast('Cubre asignado');
+        boardDate = d.from;
+        route();
+      },
+    );
+    const form = $('#modal-body form');
+    const show = () => {
+      let total = 0;
+      let n = 0;
+      for (let x = new Date(`${form.from.value}T12:00`); n < 61 && localISO(x).slice(0, 10) <= form.to.value; x = addDays(x, 1), n++) total += [0, 5, 6].includes(x.getDay()) ? weekend : base;
+      $('[data-cover-total]', form).textContent = n ? `El que cubre paga ${money(total)} por ${n} día${n === 1 ? '' : 's'}.` : 'Elegí desde y hasta qué día cubre.';
+    };
+    form.addEventListener('input', show);
+    show();
+  },
+  endCover: (v, c, _shift, b) =>
+    openModal(
+      `Cubre de ${c.cover.name}`,
+      `<p style="margin-top:0">Cubre a ${esc(c.name)} del ${fmtD(c.cover.from_date)} al ${fmtD(c.cover.to_date)}.</p>${formHtml(
+        [{ name: 'how', label: 'Qué hacer', type: 'select', required: true, full: true, options: [...(c.cover.from_date <= b.today && c.cover.to_date > b.today ? [['hoy', 'Termina hoy: paga hasta hoy']] : []), ['borrar', `Quitarlo entero: no paga nada y ${c.name} paga los días completos`]] }],
+        {},
+        'Guardar',
+      )}`,
+      async (d) => {
+        await POST(`/reservations/${c.id}/covers/${c.cover.id}/end`, { remove: d.how === 'borrar' });
+        toast('Cubre actualizado');
+        route();
+      },
+    ),
+  drop: async (v, c) => {
+    const live = c.status === 'en_curso';
+    const r = live ? await GET(`/reservations/${c.id}`) : null;
+    openModal(
+      `Dar de baja · ${c.name}`,
+      `<p style="margin-top:0">${live ? `Devuelve ${esc(v.plate)} ahora y el turno queda libre.${r.balance.pending > 0 ? ` Debe <b>${money(r.balance.pending)}</b>: la deuda queda en su alquiler.` : ''}` : 'Se cancela la reserva y el turno queda libre.'}</p>${formHtml(
+        [
+          { name: 'reason', label: 'Motivo de la baja', type: 'textarea', required: true, full: true },
+          { name: 'km', label: live ? `Km que marca (último cargado: ${num(r.vehicle_km)})` : '', type: 'number', required: true, attrs: live ? `min="${r.vehicle_km}"` : '', when: () => live },
+          { name: 'fuel', label: 'Combustible', type: 'select', options: FUEL_OPTS, required: true, when: () => live },
+        ],
+        live ? { fuel: r.vehicle_fuel ?? 8 } : {},
+        'Dar de baja',
+      )}`,
+      async (d) => {
+        const out = await POST(`/reservations/${c.id}/drop-out`, { reason: d.reason, km: d.km, fuel: live ? Number(d.fuel) : undefined });
+        toast(live && out.balance.pending > 0 ? `Baja registrada: queda debiendo ${money(out.balance.pending)}` : 'Baja registrada: el turno quedó libre');
+        route();
+      },
+    );
+  },
+};
+
 // ?r=ID: la reserva recién creada desde el calendario se ve resaltada al volver.
 on(/^\/planning(?:\?r=(\d+))?$/, async (view, highlight) => {
+  if (boardOn() && !boardWeek()) return shiftBoard(view, highlight);
   if (!planningFrom) {
     const t = new Date();
     planningFrom = new Date(t.getFullYear(), t.getMonth(), t.getDate() - 1);
@@ -5174,7 +5362,7 @@ on(/^\/planning(?:\?r=(\d+))?$/, async (view, highlight) => {
       : '<div class="card muted">No hay reservas de ese estado en estas dos semanas.</div>';
   view.innerHTML = `
     <div class="page-head"><h1>Calendario de autos</h1>
-      <div class="actions"><button class="btn" data-plan-view>${asList ? 'Ver calendario' : 'Ver listado'}</button><button class="btn" data-nav="-7">◀ Semana</button><button class="btn" data-nav="0">Hoy</button><button class="btn" data-nav="7">Semana ▶</button></div></div>
+      <div class="actions">${boardOn() ? '<button class="btn" data-board>Ver asignaciones</button>' : ''}<button class="btn" data-plan-view>${asList ? 'Ver calendario' : 'Ver listado'}</button><button class="btn" data-nav="-7">◀ Semana</button><button class="btn" data-nav="0">Hoy</button><button class="btn" data-nav="7">Semana ▶</button></div></div>
     ${
       searchOn()
         ? `<div class="toolbar"><label>Buscar auto<input id="plan-q" type="search" placeholder="Placa, marca o modelo" value="${esc(planQuery)}"/></label>
@@ -5200,6 +5388,10 @@ on(/^\/planning(?:\?r=(\d+))?$/, async (view, highlight) => {
       route();
     }),
   );
+  $('[data-board]', view)?.addEventListener('click', () => {
+    boardWeek(false);
+    route();
+  });
   $('[data-plan-view]', view).addEventListener('click', () => {
     try {
       localStorage.setItem(PLAN_VIEW_KEY, asList ? 'calendario' : 'lista');
@@ -6702,6 +6894,9 @@ on(/^\/config$/, async (view) => {
       { name: 'late_fee_per_day', label: 'Recargo por cada día de atraso en el pago', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
       { name: 'late_grace_days', label: 'Días de tolerancia antes del recargo', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
       { name: 'quick_delivery', label: 'Entregar sin pedir datos del cliente ni licencia, y entregar y recibir el auto sin fotos obligatorias', type: 'checkbox', full: true, when: () => choferesMode() },
+      { name: 'shift_board', label: 'Calendario de asignaciones: quién tiene cada auto de día y de noche, con cambio de turno, cubres y bajas', type: 'checkbox', full: true, when: payModes },
+      { name: 'cover_rate', label: 'Lo que paga por día un cubre (0 = sin cubres)', type: 'number', attrs: 'min="0"', when: payModes },
+      { name: 'cover_weekend_rate', label: 'Lo que paga un cubre de viernes a domingo (0 = lo mismo)', type: 'number', attrs: 'min="0"', when: payModes },
       { name: 'charge_delay_hours', label: 'Horas después de empezar el turno para sumar la jornada (3 = 10:00 y 22:00)', type: 'number', attrs: 'min="0" max="11" step="1"', when: () => choferesMode() && state.settings.rent_period === 'dia' },
       { name: 'cash_day_discount_pct', label: 'Descuento por pagar el día en efectivo (%)', type: 'number', attrs: 'min="0" max="100"', when: () => choferesMode() && state.settings.rent_period === 'dia' },
       { name: 'week_ahead_discount_pct', label: 'Descuento por pagar la semana por adelantado (%)', type: 'number', attrs: 'min="0" max="100"', when: () => choferesMode() && state.settings.rent_period === 'dia' },
