@@ -2,7 +2,7 @@
 
 const { getSettings } = require('./db');
 const { addMonths } = require('./owner-book');
-const { fail, fmtLocal, nowLocal, parseLocal, round2, tx, toAgency } = require('./util');
+const { fail, fmtLocal, nowLocal, parseLocal, round2, toStamp, tx, toAgency } = require('./util');
 
 /**
  * Modo "autos para choferes" (Configuración → Tipo de negocio): el auto se alquila por día, semana o mes
@@ -427,15 +427,16 @@ function discountOffers(db, r, now = nowLocal()) {
 }
 
 /** El descuento queda como un cargo negativo, atado al pago que lo generó. */
-function addDiscount(db, r, o, paymentId, userId) {
+function addDiscount(db, r, o, paymentId, userId, at = null) {
   // shortcut: si devuelve el auto antes de terminar una semana pagada con descuento, el descuento de los días sin usar se corrige a mano.
-  db.prepare("INSERT INTO rental_charges (reservation_id, kind, date, reference, description, amount, created_by) VALUES (?, 'descuento', ?, ?, ?, ?, ?)").run(
+  db.prepare("INSERT INTO rental_charges (reservation_id, kind, date, reference, description, amount, created_by, created_at) VALUES (?, 'descuento', ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))").run(
     r.id,
-    nowLocal().slice(0, 10),
+    (at || nowLocal()).slice(0, 10),
     discountRef(paymentId),
     `${o.pct}% por ${o.key === 'dia' ? 'pagar el día en efectivo' : 'pagar la semana por adelantado'}`,
     -o.discount,
     userId || null,
+    at && toStamp(at),
   );
 }
 const discountRef = (paymentId) => `Pago #${paymentId}`;

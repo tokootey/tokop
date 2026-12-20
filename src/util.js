@@ -92,6 +92,9 @@ const validZone = (tz) => {
 
 const nowLocal = () => fmtLocal(toAgency(new Date()));
 
+/** Hora de la agencia ("2026-11-11T11:30") como la guarda la base en created_at: hora universal ("2026-11-11 14:30:00"). */
+const toStamp = (local) => fromAgency(parseLocal(local)).toISOString().slice(0, 19).replace('T', ' ');
+
 const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
 /** Convierte valores a tipos aceptados por node:sqlite. */
@@ -163,7 +166,7 @@ module.exports = {
   fromAgency,
   withZone,
   validZone,
-  round2,
+  round2, toStamp,
   sqlValue,
   pick,
   tx,

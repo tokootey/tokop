@@ -5,7 +5,7 @@ const { byBranch, categoryAvailability, isVehicleFree, notReceived, paddedRange,
 const { emit } = require('./webhooks');
 const { getSettings, proOn } = require('./db');
 const { refundFor } = require('./refunds');
-const { fail, normDateTime, nowLocal, round2, tx, parseLocal, fmtLocal, toAgency } = require('./util');
+const { fail, normDateTime, nowLocal, round2, toStamp, tx, parseLocal, fmtLocal, toAgency } = require('./util');
 const { placeSql, saveHotel, hotelMissing, normalizeHotel, withHotelExtra } = require('./hotel');
 const choferes = require('./choferes');
 
@@ -967,9 +967,30 @@ function closeContract(db, id, userId, withDebt = false) {
   return getReservation(db, r.id);
 }
 
+/** Cuándo pagó, si se carga con una fecha anterior (solo choferes). null = ahora. */
+function paidAt(db, value) {
+  if (!value) return null;
+  if (!choferes.isChoferes(getSettings(db))) fail(400, 'Esta agencia no carga pagos con fecha anterior');
+  const at = normDateTime(value);
+  const now = nowLocal();
+  if (!at) fail(400, 'Fecha del pago inválida');
+  if (at > now) fail(400, 'La fecha del pago no puede ser futura');
+  if (parseLocal(now) - parseLocal(at) > 366 * 86400000) fail(400, 'La fecha del pago es de hace más de un año: revisala');
+  return at === now ? null : at;
+}
+
+/** Descuentos que le correspondían en la fecha en que pagó. */
+function discountOffersAt(db, id, value) {
+  const r = getReservation(db, id);
+  if (!r) fail(404, 'Reserva inexistente');
+  const at = paidAt(db, value);
+  return at ? choferes.discountOffers(db, r, at) : r.discount_offers;
+}
+
 function addPayment(db, id, input, userId) {
   const r = getReservation(db, id);
   if (!r) fail(404, 'Reserva inexistente');
+  const at = paidAt(db, input.paid_at);
   const amount = Number(input.amount);
   if (!(amount > 0)) fail(400, 'Importe inválido');
   // Ajuste split_payments: el check-in con tarjeta de crédito es una garantía aparte, que no es plata cobrada.
@@ -990,7 +1011,7 @@ function addPayment(db, id, input, userId) {
   if (!(part >= 0) || part > amount + 0.005) fail(400, 'La parte de garantía tiene que ser un importe entre 0 y el total cobrado');
   const rent = round2(amount - part);
   // Descuento por forma de pago (choferes): lo calcula el sistema; el que cobra solo elige cuál.
-  const offer = input.discount ? r.discount_offers.find((o) => o.key === input.discount) : null;
+  const offer = input.discount ? (at ? choferes.discountOffers(db, r, at) : r.discount_offers).find((o) => o.key === input.discount) : null;
   if (input.discount) {
     if (kind !== 'pago' || !offer) fail(409, 'Ese descuento no corresponde: el alquiler cambió. Recargá la página.');
     if (offer.key === 'dia' && method !== 'efectivo') fail(400, 'El descuento por día es solo pagando en efectivo');
@@ -1004,34 +1025,37 @@ function addPayment(db, id, input, userId) {
   const mark = (k) => (!auto || !k.includes('garantia') ? null : checkin ? 1 : k === 'garantia' || counted >= amount - 0.005 ? 0 : null);
   const put = (k, a) =>
     db
-      .prepare('INSERT INTO payments (reservation_id, kind, method, amount, reference, created_by, notes, branch_id, checkin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(r.id, k, method, a, input.reference || null, userId || null, [notes, part > 0 ? `Parte de un cobro de ${round2(amount)}` : null].filter(Boolean).join(' · ') || null, branch, mark(k));
+      .prepare('INSERT INTO payments (reservation_id, kind, method, amount, reference, created_by, notes, branch_id, checkin, created_at, loaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), CASE WHEN ? THEN CURRENT_TIMESTAMP END)')
+      .run(r.id, k, method, a, input.reference || null, userId || null, [notes, part > 0 ? `Parte de un cobro de ${round2(amount)}` : null].filter(Boolean).join(' · ') || null, branch, mark(k), at && toStamp(at), at ? 1 : 0);
+  const when = at ? ` · pagado el ${at.slice(8, 10)}/${at.slice(5, 7)}/${at.slice(0, 4)} ${at.slice(11)}` : '';
   tx(db, () => {
     const paid = rent > 0 ? put(kind, rent) : null;
-    if (discount && discount.discount > 0 && paid) choferes.addDiscount(db, r, discount, Number(paid.lastInsertRowid), userId);
+    if (discount && discount.discount > 0 && paid) choferes.addDiscount(db, r, discount, Number(paid.lastInsertRowid), userId, at);
     if (part > 0) put('garantia', round2(part));
     // Recargo de PayPal: se anota aparte, entra a caja y no descuenta de la deuda.
     const pct = Number(getSettings(db).paypal_surcharge_pct) || 0;
     if (kind === 'pago' && rent > 0 && input.method === 'paypal' && pct > 0) {
-      db.prepare("INSERT INTO payments (reservation_id, kind, method, amount, created_by, notes, branch_id) VALUES (?, 'recargo', 'paypal', ?, ?, ?, ?)").run(
+      db.prepare("INSERT INTO payments (reservation_id, kind, method, amount, created_by, notes, branch_id, created_at, loaded_at) VALUES (?, 'recargo', 'paypal', ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), CASE WHEN ? THEN CURRENT_TIMESTAMP END)").run(
         r.id,
         round2((rent * pct) / 100),
         userId || null,
         `Recargo PayPal ${pct}%`,
         branch,
+        at && toStamp(at),
+        at ? 1 : 0,
       );
     }
     // Pagó con un repuesto o un arreglo del auto: cuenta como pago y también como gasto del auto (la plata no entró a caja).
     if (kind === 'pago' && rent > 0 && input.method === 'repuesto' && r.vehicle_id) {
       db.prepare("INSERT INTO expenses (vehicle_id, date, kind, description, amount) VALUES (?, ?, 'repuestos', ?, ?)").run(
         r.vehicle_id,
-        nowLocal().slice(0, 10),
+        (at || nowLocal()).slice(0, 10),
         `${notes || 'Repuesto o arreglo'} (lo pagó el chofer, ${r.code})`,
         rent,
       );
     }
-    if (rent > 0) log(db, r.id, userId, kind, `${method} ${rent}`);
-    if (part > 0) log(db, r.id, userId, 'garantia', `${method} ${round2(part)}`);
+    if (rent > 0) log(db, r.id, userId, kind, `${method} ${rent}${when}`);
+    if (part > 0) log(db, r.id, userId, 'garantia', `${method} ${round2(part)}${when}`);
   });
   let updated = getReservation(db, r.id);
   emit(db, 'reservation.payment', publicView(updated));
@@ -1081,7 +1105,7 @@ function voidPayment(db, id, paymentId, input, userId) {
   const reason = String((input && input.reason) || '').trim().slice(0, 300);
   if (!reason) fail(400, 'Escribí el motivo de la anulación');
   // El cierre de caja no queda guardado: anular un movimiento viejo cambiaría una caja ya impresa. Los de otros días se corrigen con un movimiento contrario.
-  const day = fmtLocal(toAgency(new Date(`${String(p.created_at).replace(' ', 'T')}Z`))).slice(0, 10);
+  const day = fmtLocal(toAgency(new Date(`${String(p.loaded_at || p.created_at).replace(' ', 'T')}Z`))).slice(0, 10);
   if (day !== nowLocal().slice(0, 10)) fail(409, 'Sólo se anulan movimientos de hoy. Los de días anteriores se corrigen con un movimiento contrario (por ejemplo, una devolución de dinero).');
   // Lo que anotó el banco no se anula: al consultar el link, el cobro volvería a entrar (neopayment.js).
   if (/^neopayment /.test(p.reference || '')) fail(409, 'Ese cobro lo anotó el banco: no se anula desde acá');
@@ -1095,8 +1119,8 @@ function voidPayment(db, id, paymentId, input, userId) {
   tx(db, () => {
     for (const x of [p, ...twin]) {
       db.prepare(
-        'INSERT INTO payments_voided (payment_id, reservation_id, kind, method, amount, reference, notes, branch_id, created_by, created_at, voided_by, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      ).run(x.id, x.reservation_id, x.kind, x.method, x.amount, x.reference, x.notes, x.branch_id, x.created_by, x.created_at, userId || null, reason);
+        'INSERT INTO payments_voided (payment_id, reservation_id, kind, method, amount, reference, notes, branch_id, created_by, created_at, loaded_at, voided_by, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      ).run(x.id, x.reservation_id, x.kind, x.method, x.amount, x.reference, x.notes, x.branch_id, x.created_by, x.created_at, x.loaded_at, userId || null, reason);
       db.prepare('DELETE FROM payments WHERE id = ?').run(x.id);
       db.prepare("DELETE FROM rental_charges WHERE reservation_id = ? AND kind = 'descuento' AND reference = ?").run(x.reservation_id, choferes.discountRef(x.id));
     }
@@ -1159,6 +1183,7 @@ module.exports = {
   closeContract,
   addPayment,
   chargeDeposit,
+  discountOffersAt,
   voidPayment,
   publicView,
   nextCode,

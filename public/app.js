@@ -3345,9 +3345,12 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         },
       ),
     pay: () => {
-      const offers = r.discount_offers || [];
+      let offers = r.discount_offers || [];
+      const offerOptions = () => offers.map((o) => [o.key, o.arrears ? `Paga en efectivo: ${o.pct}% menos del día ${fmtD(o.from)} (lo atrasado va entero) · cobrale ${money(charge(o))}` : `${o.key === 'dia' ? `Paga el día ${fmtD(o.from)} en efectivo` : `Paga la semana adelantada desde el ${fmtD(o.from)}`}: ${o.pct}% menos · cobrale ${money(o.net)}`]);
+      let past = false;
+      const opened = localISO(new Date()); // choferes: un pago de otro día se carga con su fecha
       // Atrasado: se le cobra todo lo que debe (multas incluidas) menos el descuento de hoy.
-      const charge = (o) => (o.arrears ? Math.max(o.net, Math.round((r.balance.pending - o.discount) * 100) / 100) : o.net);
+      const charge = (o) => (o.arrears && !past ? Math.max(o.net, Math.round((r.balance.pending - o.discount) * 100) / 100) : o.net);
       const split = payToolsOn() && settingOn('split_payments') && !r.periods.length;
       openModal(
         'Registrar movimiento',
@@ -3365,19 +3368,21 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
               name: 'discount',
               label: 'Descuento',
               type: 'select',
-              options: [...offers.map((o) => [o.key, o.arrears ? `Paga en efectivo: ${o.pct}% menos del día ${fmtD(o.from)} (lo atrasado va entero) · cobrale ${money(charge(o))}` : `${o.key === 'dia' ? `Paga el día ${fmtD(o.from)} en efectivo` : `Paga la semana adelantada desde el ${fmtD(o.from)}`}: ${o.pct}% menos · cobrale ${money(o.net)}`])],
+              options: offerOptions(),
               full: true,
-              when: () => offers.length > 0,
+              when: () => offers.length > 0 || (choferesMode() && r.periods.length > 0),
             },
+            { name: 'paid_at', label: 'Fecha y hora del pago', type: 'datetime-local', required: true, attrs: `max="${opened}"`, when: choferesMode },
             { name: 'amount', label: 'Importe', type: 'number', required: true },
             { name: 'deposit_part', label: 'De ese importe, es garantía (si pagó alquiler y garantía juntos)', type: 'number', when: () => payToolsOn() && !split },
             { name: 'checkin', label: 'Es un check-in con tarjeta de crédito (queda como garantía aparte y no entra en la caja)', type: 'checkbox', full: true, when: () => split },
             { name: 'reference', label: 'Referencia / comprobante' },
             { name: 'notes', label: 'Notas (por ejemplo: pagó $30.000 y $20.000 en una batería)', type: 'textarea', full: true },
           ],
-          { kind: 'pago', method: 'efectivo', amount: r.balance.pending > 0 ? r.balance.pending : '' },
+          { kind: 'pago', method: 'efectivo', paid_at: opened, amount: r.balance.pending > 0 ? r.balance.pending : '' },
         ),
         async (d) => {
+          if (d.paid_at === opened) delete d.paid_at;
           await POST(`/reservations/${r.id}/payments`, { ...d, branch_id: state.branch || undefined }); // la caja es la de la sucursal elegida
           toast('Movimiento registrado');
           // shortcut: el pago se registra a mano; cuando la agencia tenga pasarela, su aviso de pago tiene que caer en este mismo paso.
@@ -3428,13 +3433,15 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       // Descuento por forma de pago: en efectivo ya viene puesto el del día; al elegir otro, el importe cambia solo.
       if (form.discount) {
         form.discount.options[0].text = 'Sin descuento';
+        let autoAmount = '';
         const apply = () => {
           const o = offers.find((x) => x.key === form.discount.value);
           form.amount.value = o ? charge(o) : r.balance.pending > 0 ? r.balance.pending : '';
+          autoAmount = form.amount.value;
           show();
         };
-        const day = offers.some((o) => o.key === 'dia' && o.started);
         const auto = () => {
+          const day = offers.some((o) => o.key === 'dia' && o.started);
           if (form.discount.value === 'semana' && form.kind.value === 'pago') return;
           form.discount.value = day && form.method.value === 'efectivo' && form.kind.value === 'pago' ? 'dia' : '';
           apply();
@@ -3442,7 +3449,29 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         form.discount.addEventListener('change', apply);
         form.method.addEventListener('change', auto);
         form.kind.addEventListener('change', auto);
+        const row = form.discount.closest('label');
+        const showRow = () => (row.style.display = offers.length ? '' : 'none');
+        showRow();
         auto();
+        // Con otra fecha, los descuentos son los que le correspondían ese día.
+        form.paid_at?.addEventListener('change', () =>
+          run(async () => {
+            const at = form.paid_at.value;
+            if (!at) return;
+            const list = await GET(`/reservations/${r.id}/discount-offers${at === opened ? '' : `?at=${at}`}`);
+            if (form.paid_at.value !== at) return; // ya eligió otra
+            offers = list;
+            past = at !== opened;
+            form.discount.replaceChildren(new Option('Sin descuento', ''), ...offerOptions().map(([v, t]) => new Option(t, v)));
+            showRow();
+            const typed = form.amount.value === autoAmount ? null : form.amount.value; // el importe escrito a mano no se pisa
+            auto();
+            if (typed !== null) {
+              form.amount.value = typed;
+              show();
+            }
+          }),
+        );
       }
       show();
     },
@@ -4677,7 +4706,7 @@ async function openVehiclePapers(v) {
 
 const FUEL_OPTS = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n === 8 ? '8/8 (lleno)' : n === 0 ? '0/8 (vacío)' : `${n}/8`]);
 // Se anulan sólo movimientos de hoy, y no los que anotó el banco (el servidor lo vuelve a controlar).
-const canVoid = (p) => (isAdmin() || (settingOn('staff_void') && state.user?.role === 'operador')) && payToolsOn() && stampLocal(p.created_at).slice(0, 10) === localISO(new Date()).slice(0, 10) && !/^neopayment /.test(p.reference || '');
+const canVoid = (p) => (isAdmin() || (settingOn('staff_void') && state.user?.role === 'operador')) && payToolsOn() && stampLocal(p.loaded_at || p.created_at).slice(0, 10) === localISO(new Date()).slice(0, 10) && !/^neopayment /.test(p.reference || '');
 const PAYMENT_KINDS = { pago: 'Pago', devolucion: 'Devolución de dinero', garantia: 'Garantía (depósito)', devolucion_garantia: 'Devolución de garantía', recargo: 'Recargo PayPal' };
 
 /**
