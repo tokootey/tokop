@@ -8,12 +8,12 @@
  */
 const NEUTRO = Object.fromEntries(
   `abrí abre|achicá achica|activá activa|activalo actívalo|adjuntalo adjúntalo|agregá agrega|agregala agrégala|agregalas agrégalas|agregalo agrégalo
-  andá ve|anotá anota|anotás anotas|apretá aprieta|arrastrá arrastra|asigná asigna|avisá avisa|avisale avísale|avisanos avísanos|borrá borra|buscá busca|buscalo búscalo
+  andá ve|anulá anula|anotá anota|anotás anotas|apretá aprieta|arrastrá arrastra|asigná asigna|avisá avisa|avisale avísale|avisanos avísanos|borrá borra|buscá busca|buscalo búscalo
   cambiá cambia|cancelá cancela|cargá carga|cargalas cárgalas|cargalo cárgalo|cargalos cárgalos|cargás cargas|cerrá cierra|cobrale cóbrale|cobralo cóbralo
   completá completa|completalos complétalos|comunicate comunícate|conectá conecta|conectás conectas|configurá configura|confirmá confirma|confirmalo confírmalo|confirmás confirmas
   consultá consulta|contanos cuéntanos|copiá copia|copiala cópiala|copialo cópialo|corregí corrige|corregilas corrígelas|corregilo corrígelo|creala créala|creá crea
   debés debes|decí di|decinos dinos|dejá deja|dejalo déjalo|dejalos déjalos|dejanos déjanos|dejás dejas|descargá descarga|descargalo descárgalo|desmarcá desmarca
-  destildá desmarca|destildás desmarcas|devolvés devuelves|dibujá dibuja|dividilo divídelo|elegí elige|elegís eliges|elegilo elígelo|entrá entra|entregá entrega
+  destildá desmarca|destildás desmarcas|devolvé devuelve|devolvés devuelves|dibujá dibuja|dividilo divídelo|elegí elige|elegís eliges|elegilo elígelo|entrá entra|entregá entrega
   escribí escribe|escribile escríbele|escribinos escríbenos|esperá espera|evitá evita|fijate fíjate|filtrá filtra|firmá firma|firmalo fírmalo|firmás firmas
   grabalo grábalo|guardá guarda|guardalo guárdalo|guardás guardas|hacé haz|importá importa|indicá indica|ingresá ingresa|intentá intenta|leelo léelo
   mandá manda|mandala mándala|mandale mándale|mandalo mándalo|mandáselo mándaselo|mandanos mándanos|mandás mandas|marcá marca|mirá mira|mirás miras|necesitás necesitas|ofrecés ofreces

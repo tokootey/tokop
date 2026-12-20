@@ -11,7 +11,9 @@ const { chargeInsurance, EXPENSE_KINDS } = require('./catalog');
  * cuánto se usa la flota, qué seguros y adicionales se llevan, de dónde vienen las reservas, daños y taller.
  * Sólo administradores: muestra lo cobrado, lo que falta cobrar y el resultado (cobrado menos taller).
  */
-const ACTIVE = "r.status NOT IN ('cancelada','no_show')";
+// La reserva de un cubre (turnos.js) es parte de lo que ya vale el alquiler del titular: no cuenta como otro alquiler.
+const NOT_COVER = "r.source <> 'cubre'";
+const ACTIVE = `r.status NOT IN ('cancelada','no_show') AND ${NOT_COVER}`;
 // Lo cobrado de una reserva: pagos menos devoluciones de dinero (la garantía no es ingreso).
 const PAID = `(SELECT COALESCE(SUM(CASE WHEN p.kind = 'pago' THEN p.amount WHEN p.kind = 'devolucion' THEN -p.amount ELSE 0 END), 0)
   FROM payments p WHERE p.reservation_id = r.id)`;
@@ -149,10 +151,10 @@ function computeStats(db, query = {}) {
   );
   const vehicles = all(
     `SELECT v.id, v.plate, v.brand, v.model, cat.code AS category_code,
-       COUNT(r.id) AS rentals, COALESCE(SUM(r.days), 0) AS days, COALESCE(SUM(r.total), 0) AS revenue,
+       COUNT(CASE WHEN ${NOT_COVER} THEN 1 END) AS rentals, COALESCE(SUM(CASE WHEN ${NOT_COVER} THEN r.days END), 0) AS days, COALESCE(SUM(CASE WHEN ${NOT_COVER} THEN r.total END), 0) AS revenue,
        COALESCE(SUM(CASE WHEN r.id IS NOT NULL THEN ${PAID} ELSE 0 END), 0) AS collected
      FROM vehicles v JOIN categories cat ON cat.id = v.category_id
-     LEFT JOIN reservations r ON r.vehicle_id = v.id AND ${inPeriod} AND ${ACTIVE}
+     LEFT JOIN reservations r ON r.vehicle_id = v.id AND ${inPeriod} AND r.status NOT IN ('cancelada','no_show')
      GROUP BY v.id`,
   )
     .map((v) => {

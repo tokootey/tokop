@@ -9,6 +9,7 @@ const invoicing = require('../invoicing/index');
 const { getSettings, proOn } = require('../db');
 const { refundFor } = require('../refunds');
 const choferes = require('../choferes');
+const turnos = require('../turnos');
 const { requireAdmin } = require('../auth');
 const { chargeInsurance } = require('./catalog');
 const delivery = require('../delivery');
@@ -465,6 +466,13 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     res.json(cashDay(db, date, branchOf(req), to < date ? date : to));
   });
 
+  // --- Calendario de asignaciones por turno (turnos.js) ---
+  router.get('/planning/shifts', (req, res) => res.json(turnos.board(db, { date: req.query.date, branch: branchOf(req) || null })));
+  router.post('/reservations/:id/move-shift', (req, res) => res.json(turnos.moveShift(db, req.params.id, req.body || {}, req.user.id)));
+  router.post('/reservations/:id/covers', (req, res) => res.json(turnos.addCover(db, req.params.id, req.body || {}, req.user.id)));
+  router.post('/reservations/:id/covers/:cover/end', (req, res) => res.json(turnos.endCover(db, req.params.id, req.params.cover, { remove: (req.body || {}).remove === true }, req.user.id)));
+  router.post('/reservations/:id/drop-out', (req, res) => res.json(turnos.dropOut(db, req.params.id, req.body || {}, req.user.id)));
+
   // --- Planning (grilla vehículos x días) ---
   router.get('/planning', (req, res) => {
     const from = (normDateTime(req.query.from, '00:00') || nowLocal()).slice(0, 10) + 'T00:00';
@@ -481,7 +489,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
       .prepare(
         `SELECT r.id, r.code, r.status, r.source, r.pickup_at, r.return_at, r.total, r.vehicle_id, r.category_id, r.pickup_branch_id, r.return_branch_id, r.shift, cat.code AS category_code, c.full_name AS customer_name, c.phone AS customer_phone
          FROM reservations r JOIN customers c ON c.id = r.customer_id JOIN categories cat ON cat.id = r.category_id
-         WHERE r.status IN (${[...BLOCKING, 'finalizada'].map((s) => `'${s}'`).join(',')}) AND r.pickup_at < ? AND r.return_at > ?
+         WHERE r.source <> 'cubre' AND r.status IN (${[...BLOCKING, 'finalizada'].map((s) => `'${s}'`).join(',')}) AND r.pickup_at < ? AND r.return_at > ?
          ORDER BY r.pickup_at`,
       )
       .all(to, from);

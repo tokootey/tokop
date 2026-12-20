@@ -58,10 +58,10 @@ const LABELS = { alquiler: 'Alquiler', km: 'Km de más', multa: 'Multas', otro: 
 function breakdown(r, now = nowLocal(), at = now) {
   const items = [
     ...r.periods.filter((p) => isDue(p, now, at) && p.amount > 0).map((p) => ({ at: p.start_at, key: 'alquiler', amount: p.amount })),
-    ...r.charges.filter((c) => c.kind !== 'descuento').map((c) => ({ at: c.date || '', key: LABELS[c.kind] ? c.kind : 'otro', amount: c.amount, km: c.km || 0 })),
+    ...r.charges.filter((c) => !choferes.isCredit(c)).map((c) => ({ at: c.date || '', key: LABELS[c.kind] ? c.kind : 'otro', amount: c.amount, km: c.km || 0 })),
     ...(r.late_fee.total ? [{ at: now, key: 'atraso', amount: r.late_fee.total }] : []),
   ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-  let credit = r.balance.paid - r.charges.filter((c) => c.kind === 'descuento').reduce((a, c) => a + c.amount, 0);
+  let credit = r.balance.paid - r.charges.filter(choferes.isCredit).reduce((a, c) => a + c.amount, 0);
   const groups = {};
   for (const it of items) {
     const used = Math.min(Math.max(credit, 0), it.amount);
