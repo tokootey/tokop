@@ -405,7 +405,7 @@ function discountOffers(db, r, now = nowLocal()) {
     if (i > r.periods.length + 60) return []; // alquiler sin precio
   }
   if (day.end_at <= now) {
-    // Atrasado (pedido de César, 18/12): el % del efectivo va igual, pero solo sobre el día de hoy; lo de antes se cobra entero. La semana adelantada sigue siendo para el que está al día.
+    // Atrasado en efectivo (pedido de César, 20/12): el % va sobre todo lo que paga, lo atrasado incluido. La semana adelantada sigue siendo para el que está al día.
     if (!dayPct) return [];
     let arrears = day.amount - credit;
     for (day = next(day); day.end_at <= now; day = next(day)) {
@@ -413,8 +413,8 @@ function discountOffers(db, r, now = nowLocal()) {
       if (i > r.periods.length + 60) return [];
     }
     if (!(day.amount > 0)) return []; // hoy es su día libre
-    const discount = round2((day.amount * dayPct) / 100);
     const gross = round2(arrears + day.amount);
+    const discount = round2((gross * dayPct) / 100);
     return [{ key: 'dia', pct: dayPct, gross, discount, net: round2(gross - discount), from: day.start_at, started: true, arrears: round2(arrears) }];
   }
   const offer =(key, p, gross, from) => ({ key, pct: p, gross: round2(gross), discount: round2((gross * p) / 100), net: round2(gross - round2((gross * p) / 100)), from, started: from <= now });

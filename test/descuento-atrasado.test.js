@@ -1,5 +1,5 @@
 'use strict';
-// Pedido de César (18/12): el chofer atrasado que paga en efectivo también tiene el 5%, pero solo sobre el día de hoy.
+// Pedido de César (20/12): el chofer atrasado que paga en efectivo tiene el 5% sobre todo lo que paga, lo atrasado incluido.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { openDb, setSetting } = require('../src/db');
@@ -36,7 +36,7 @@ const rental = (f, h) => {
   return r;
 };
 
-test('atrasado en efectivo: 5% solo del día de hoy; lo de antes va entero', () => {
+test('atrasado en efectivo: 5% sobre todo lo que paga, lo atrasado incluido', () => {
   const f = fleet();
   const r = rental(f, 30); // ayer ya terminó y hoy va por la mitad
   R.addPayment(f.db, r.id, { amount: 20000, method: 'efectivo' }, 1); // pagó una parte de ayer
@@ -46,28 +46,24 @@ test('atrasado en efectivo: 5% solo del día de hoy; lo de antes va entero', () 
   const now = R.getReservation(f.db, r.id);
   assert.deepEqual(
     now.discount_offers.map((o) => [o.key, o.arrears, o.gross, o.discount, o.net]),
-    [['dia', 42000, 104000, 3100, 100900]],
+    [['dia', 42000, 104000, 5200, 98800]],
     'sin semana adelantada: está atrasado',
   );
-  assert.throws(() => R.addPayment(f.db, r.id, { amount: 100900, method: 'transferencia', discount: 'dia' }, 1), /efectivo/);
+  assert.throws(() => R.addPayment(f.db, r.id, { amount: 98800, method: 'transferencia', discount: 'dia' }, 1), /efectivo/);
 
-  // Paga solo lo atrasado: no hay descuento (no pagó nada de hoy).
-  const part = R.addPayment(f.db, r.id, { amount: 42000, method: 'efectivo', discount: 'dia' }, 1);
-  assert.equal(part.charges.filter((c) => c.kind === 'descuento').length, 0);
-  // Ya está al día: el de hoy es el descuento de siempre.
-  assert.equal(part.discount_offers.find((o) => o.key === 'dia').net, 58900);
-  const full = R.addPayment(f.db, r.id, { amount: 58900, method: 'efectivo', discount: 'dia' }, 1);
-  assert.equal(full.charges.find((c) => c.kind === 'descuento').amount, -3100);
-  assert.equal(full.balance.pending, 31167, 'queda solo el cargo');
+  // Paga una parte (70.000): el 5% es sobre los 70.000, aunque casi todo sea atrasado.
+  const part = R.addPayment(f.db, r.id, { amount: 70000, method: 'efectivo', discount: 'dia' }, 1);
+  assert.equal(part.charges.find((c) => c.kind === 'descuento').amount, -3500);
+  assert.equal(part.balance.pending, 31167 + 104000 - 70000 - 3500);
 });
 
-test('atrasado que paga todo junto en efectivo: el descuento es el del día de hoy', () => {
+test('atrasado que paga todo junto en efectivo: 5% sobre todo', () => {
   const f = fleet();
   const r = rental(f, 54); // 2 días atrasado
   C.renew(f.db, r.id);
   const o = R.getReservation(f.db, r.id).discount_offers[0];
-  assert.deepEqual([o.arrears, o.net], [124000, 182900]);
+  assert.deepEqual([o.arrears, o.gross, o.net], [124000, 186000, 176700]);
   const paid = R.addPayment(f.db, r.id, { amount: o.net, method: 'efectivo', discount: 'dia' }, 1);
-  assert.equal(paid.charges.find((c) => c.kind === 'descuento').amount, -3100);
+  assert.equal(paid.charges.find((c) => c.kind === 'descuento').amount, -9300);
   assert.equal(paid.balance.pending, 0);
 });
