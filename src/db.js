@@ -829,6 +829,8 @@ function migrate(db) {
   if (!has('payments', 'branch_id')) db.exec('ALTER TABLE payments ADD COLUMN branch_id INTEGER');
   // Garantías con el ajuste split_payments: 1 = check-in con tarjeta de crédito (no es plata cobrada), 0 = plata recibida. Vacío en las de antes: su caja no cambia.
   if (!has('payments', 'checkin')) db.exec('ALTER TABLE payments ADD COLUMN checkin INTEGER');
+  // Pago cargado con una fecha anterior (choferes): created_at es cuándo pagó y loaded_at, cuándo se cargó. Vacío = se cargó al cobrarlo.
+  for (const t of ['payments', 'payments_voided']) if (!has(t, 'loaded_at')) db.exec(`ALTER TABLE ${t} ADD COLUMN loaded_at TEXT`);
   // Sucursal de cada usuario: lo que cobra entra en la caja de esa sucursal (funciones en prueba).
   if (!has('users', 'branch_id')) db.exec('ALTER TABLE users ADD COLUMN branch_id INTEGER');
   // Traslados de autos entre sucursales, para el historial del auto.

@@ -273,9 +273,11 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     res.json(R.closeContract(db, req.params.id, req.user.id, withDebt));
   });
   // Funciones en prueba: el cobro entra en la caja de la sucursal del usuario, si tiene una asignada.
+  router.get('/reservations/:id/discount-offers', (req, res) => res.json(R.discountOffersAt(db, req.params.id, req.query.at)));
   router.post('/reservations/:id/payments', (req, res) => {
     const r = R.addPayment(db, req.params.id, proOn(db) && req.user.branch_id ? { ...req.body, branch_id: req.user.branch_id } : req.body, req.user.id);
-    if (((req.body || {}).kind || 'pago') === 'pago') paylinks.afterPayment(db, r.id, Number(req.body.amount)).catch(() => {});
+    // Cargar un pago viejo no le escribe al chofer.
+    if (((req.body || {}).kind || 'pago') === 'pago' && !(req.body || {}).paid_at) paylinks.afterPayment(db, r.id, Number(req.body.amount)).catch(() => {});
     res.json(r);
   });
   // Ajuste payment_tools: descontar un cargo de la garantía retenida y anular un movimiento del día (esto último, sólo administradores, o también el operador con staff_void).
