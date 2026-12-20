@@ -259,17 +259,16 @@ function adminRoutes(db, { emailTaken = () => false, publicQuery = '' } = {}) {
       if (b.webhook_url && !/^https?:\/\//i.test(b.webhook_url)) fail(400, 'La URL del webhook debe empezar con http:// o https://');
       setSetting(db, 'webhook_url', b.webhook_url);
     }
+    // El formulario manda null en los campos vacíos: se guardan vacíos, no como el texto "null".
+    const text = (v) => (v == null ? '' : String(v).trim());
     if (b.wa_phone_id !== undefined) {
-      if (b.wa_phone_id && !/^\d{5,30}$/.test(String(b.wa_phone_id).trim())) fail(400, 'El identificador del número de WhatsApp son solo números');
-      setSetting(db, 'wa_phone_id', String(b.wa_phone_id).trim());
+      if (text(b.wa_phone_id) && !/^\d{5,30}$/.test(text(b.wa_phone_id))) fail(400, 'El identificador del número de WhatsApp son solo números');
+      setSetting(db, 'wa_phone_id', text(b.wa_phone_id));
     }
-    if (b.wa_template !== undefined) {
-      if (b.wa_template && !/^[a-z0-9_]{1,512}$/.test(String(b.wa_template).trim())) fail(400, 'El nombre de la plantilla va en minúsculas, números y guiones bajos');
-      setSetting(db, 'wa_template', String(b.wa_template).trim());
-    }
-    if (b.wa_template_cobro !== undefined) {
-      if (b.wa_template_cobro && !/^[a-z0-9_]{1,512}$/.test(String(b.wa_template_cobro).trim())) fail(400, 'El nombre de la plantilla va en minúsculas, números y guiones bajos');
-      setSetting(db, 'wa_template_cobro', String(b.wa_template_cobro).trim());
+    for (const key of ['wa_template', 'wa_template_cobro']) {
+      if (b[key] === undefined) continue;
+      if (text(b[key]) && !/^[a-z0-9_]{1,512}$/.test(text(b[key]))) fail(400, 'El nombre de la plantilla va en minúsculas, números y guiones bajos');
+      setSetting(db, key, text(b[key]));
     }
     if (b.wa_template_lang !== undefined) {
       if (!/^[a-z]{2}(_[A-Z]{2})?$/.test(String(b.wa_template_lang).trim())) fail(400, 'Idioma de la plantilla inválido (por ejemplo es o es_AR)');
