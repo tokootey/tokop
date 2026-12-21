@@ -5131,6 +5131,8 @@ const planAsList = () => {
 const boardOn = () => payModes() && settingOn('shift_board') && !isAux();
 let boardDate = '';
 let boardFilter = 'todos';
+let boardQuery = ''; // la lupa del calendario (pedido de Fede, 21/12)
+const plain = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 // La vista semanal de siempre sigue disponible; se recuerda en este navegador.
 const boardWeek = (set) => {
   try {
@@ -5181,11 +5183,13 @@ async function shiftBoard(view, highlight) {
   view.innerHTML = `
     <div class="page-head"><h1>Asignaciones</h1>
       <div class="actions"><button class="btn" data-week>Ver semana</button><button class="btn" data-day="-1" aria-label="Día anterior">◀</button><input type="date" data-date aria-label="Fecha" value="${b.date}"/><button class="btn" data-day="1" aria-label="Día siguiente">▶</button>${b.date === b.today ? '' : '<button class="btn" data-day="0">Hoy</button>'}${canWrite ? '<a class="btn primary" href="#/reservas/nueva">+ Nueva asignación</a>' : ''}</div></div>
+    <input type="search" data-board-q value="${esc(boardQuery)}" placeholder="🔍 Buscar chofer, patente o modelo" aria-label="Buscar chofer o auto" style="width:100%;max-width:360px;margin-bottom:10px"/>
     <div class="chips" role="group" aria-label="Mostrar" style="margin-bottom:12px">${Object.entries(FILTERS).map(([k, [label, f]]) => `<button type="button" class="chip${k === boardFilter ? ' on' : ''}" data-filter="${k}" aria-pressed="${k === boardFilter}">${label} (${b.vehicles.filter(f).length})</button>`).join('')}</div>
     <div class="legend" style="margin-bottom:10px"><span style="--c:#12965c">Asignado</span><span style="--c:#d1373a">Libre</span><span style="--c:#4aa3f0">Cubre</span><span style="--c:#8b94a6">Reservado</span><span style="--c:#e0a100">En taller</span></div>
     <div class="shift-board">
       <div class="sb-row sb-head"><div>Auto</div>${Object.values(SHIFT_TITLE).map(([t, h]) => `<div><b>${t}</b> · ${h}</div>`).join('')}</div>
-      ${list.map((v) => `<div class="sb-row"><div class="sb-car"><b>${esc([v.brand, v.model].filter(Boolean).join(' '))}</b><small>${esc(v.plate)} · ${esc(v.category_name)}</small></div>${cell(v, 'manana')}${cell(v, 'noche')}</div>`).join('') || '<p class="muted" style="padding:16px">No hay autos para mostrar.</p>'}
+      ${list.map((v) => `<div class="sb-row" data-q="${esc(plain([v.plate, v.brand, v.model, v.category_name, ...['manana', 'noche'].flatMap((s) => [v[s].name, v[s].cover && v[s].cover.name])].join(' ')))}"><div class="sb-car"><b>${esc([v.brand, v.model].filter(Boolean).join(' '))}</b><small>${esc(v.plate)} · ${esc(v.category_name)}</small></div>${cell(v, 'manana')}${cell(v, 'noche')}</div>`).join('') || '<p class="muted" style="padding:16px">No hay autos para mostrar.</p>'}
+      <p class="muted hidden" data-none style="padding:16px">Ningún chofer ni auto coincide con la búsqueda.</p>
     </div>`;
   const go = (date) => {
     boardDate = date;
@@ -5197,6 +5201,17 @@ async function shiftBoard(view, highlight) {
     route();
   });
   $('[data-date]', view).addEventListener('change', (e) => e.target.value && go(e.target.value));
+  // Filtra en la pantalla, sin volver a cargar: así no se pierde lo que se está escribiendo.
+  const search = () => {
+    const q = plain(boardQuery).replace(/\s+/g, '');
+    $$('.sb-row[data-q]', view).forEach((r) => r.classList.toggle('hidden', !!q && !r.dataset.q.replace(/\s+/g, '').includes(q)));
+    $('[data-none]', view).classList.toggle('hidden', !q || !!$('.sb-row[data-q]:not(.hidden)', view));
+  };
+  $('[data-board-q]', view).addEventListener('input', (e) => {
+    boardQuery = e.target.value;
+    search();
+  });
+  search();
   $$('[data-day]', view).forEach((x) => x.addEventListener('click', () => go(x.dataset.day === '0' ? '' : localISO(addDays(d, Number(x.dataset.day))).slice(0, 10))));
   $$('[data-filter]', view).forEach((x) =>
     x.addEventListener('click', () => {
