@@ -614,7 +614,12 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
   const license_expired = rentals
     .filter((r) => r.customer_license_expiry && r.customer_license_expiry < today)
     .map((r) => ({ id: r.id, code: r.code, customer_name: r.customer_name, license_expiry: r.customer_license_expiry }));
-  return { owing, license_expired, service_due: serviceDue(db, branch) };
+  // Día libre del chofer (tarifas "opción 2"): hoy y mañana ese turno queda libre, para ponerle un cubre.
+  const weekday = (n) => (parseLocal(`${today}T12:00`).getDay() + n) % 7;
+  const rest_days = [0, 1].flatMap((n) =>
+    rentals.filter((r) => restDayOf(r) === weekday(n)).map((r) => ({ id: r.id, customer_name: r.customer_name, vehicle_plate: r.vehicle_plate, shift: r.shift, when: n ? 'mañana' : 'hoy' })),
+  );
+  return { owing, license_expired, rest_days, service_due: serviceDue(db, branch) };
 }
 
 module.exports = { coverRef, firstPeriod, isCredit, syncReservation, chargeClock, PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, openPeriods, renew, renewDue, restart, kmReading, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, dashboardChoferes, serviceDue };

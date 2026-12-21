@@ -51,7 +51,7 @@ function board(db, { date, branch = null }, now = nowLocal()) {
   // Un alquiler en curso sigue hasta que lo devuelven: en los días que vienen también ocupa su turno. Los terminados solo se ven en los días pasados.
   const rentals = db
     .prepare(
-      `SELECT r.id, r.code, r.status, r.shift, r.vehicle_id, r.pickup_at, r.return_at, k.in_at, c.full_name AS name
+      `SELECT r.id, r.code, r.status, r.shift, r.vehicle_id, r.pickup_at, r.return_at, r.rest_weekday, k.in_at, c.full_name AS name
        FROM reservations r JOIN customers c ON c.id = r.customer_id LEFT JOIN contracts k ON k.reservation_id = r.id
        WHERE r.vehicle_id IS NOT NULL AND r.pickup_at < ? AND (
          (r.status = 'en_curso' AND ${notReceived('r')})
@@ -71,7 +71,9 @@ function board(db, { date, branch = null }, now = nowLocal()) {
     const r = rentals.find((x) => x.vehicle_id === v.id && (!x.shift || x.shift === shift) && x.pickup_at < end && (x.status === 'en_curso' || (x.in_at || x.return_at) > start));
     if (r) {
       const cover = covers.find((c) => c.reservation_id === r.id) || null;
-      return { state: cover ? 'cubre' : r.status === 'en_curso' || r.status === 'finalizada' ? 'asignado' : 'reservado', id: r.id, code: r.code, name: r.name, status: r.status, shift: r.shift, cover };
+      // Su día libre (tarifas "opción 2"): ese día no paga y el turno queda libre (pedido de Fede, 21/12).
+      const rest = !cover && r.status === 'en_curso' && r.rest_weekday !== null && r.rest_weekday === parseLocal(`${day}T12:00`).getDay();
+      return { state: cover ? 'cubre' : r.status === 'en_curso' || r.status === 'finalizada' ? 'asignado' : 'reservado', id: r.id, code: r.code, name: r.name, status: r.status, shift: r.shift, cover, rest };
     }
     return { state: OUT_OF_FLEET.includes(v.status) ? 'taller' : 'libre' };
   };
@@ -193,6 +195,53 @@ function endCover(db, id, coverId, { remove = false } = {}, userId = null, now =
   return R.getReservation(db, k.reservation_id);
 }
 
+/** Todos los choferes, con el auto y el turno que tienen ahora (o la reserva que todavía no se llevaron) y lo que deben. */
+function drivers(db) {
+  assertOn(db);
+  const rentals = db
+    .prepare(
+      `SELECT r.id, r.customer_id, r.status, r.shift, r.vehicle_id, v.plate FROM reservations r LEFT JOIN vehicles v ON v.id = r.vehicle_id
+       WHERE r.source <> 'cubre' AND ((r.status = 'en_curso' AND ${notReceived('r')}) OR r.status IN ('pendiente', 'confirmada')) ORDER BY r.status = 'en_curso' DESC, r.pickup_at`,
+    )
+    .all();
+  return db
+    .prepare("SELECT id, full_name, doc_number, phone, blocked_reason FROM customers WHERE anonymized_at IS NULL ORDER BY full_name COLLATE NOCASE")
+    .all()
+    .map((c) => {
+      const r = rentals.find((x) => x.customer_id === c.id);
+      const live = r && r.status === 'en_curso';
+      return { ...c, rental: r ? { id: r.id, status: r.status, shift: r.shift, vehicle_id: r.vehicle_id, plate: r.plate, pending: live ? R.getReservation(db, r.id).balance.pending : null } : null };
+    });
+}
+
+/**
+ * Pedido de Fede (21/12): pasar a un chofer a otro auto o turno desde Asignaciones, sin que quede en los dos.
+ * Es el "Cambiar de auto" de su alquiler (mismo contrato, cuenta y pagos). Si el turno lo tiene otro chofer, ese pasa a baja.
+ */
+function reassign(db, input, userId, now = nowLocal()) {
+  assertOn(db);
+  const r = running(db, input.reservation_id);
+  const shift = HOURS[input.shift] ? input.shift : null;
+  const vehicleId = Number(input.vehicle_id);
+  if (!shift || !vehicleId) fail(400, 'Elegí el auto y el turno');
+  if (!r.shift) fail(409, `${r.customer_name} tiene el auto entero: cambiale el auto desde su alquiler`);
+  if (vehicleId === r.vehicle_id && shift === r.shift) fail(400, `${r.customer_name} ya tiene ese auto en ese turno`);
+  if (db.prepare('SELECT 1 FROM shift_covers WHERE reservation_id = ? AND to_date >= ?').get(r.id, currentDay(r.shift, now))) fail(409, `${r.customer_name} tiene un cubre: quitalo primero`);
+  const taken = db
+    .prepare(
+      `SELECT r.id, c.full_name AS name FROM reservations r JOIN customers c ON c.id = r.customer_id
+       WHERE r.vehicle_id = ? AND r.id <> ? AND r.status = 'en_curso' AND ${notReceived('r')} AND (r.shift IS NULL OR r.shift = ?)`,
+    )
+    .get(vehicleId, r.id, shift);
+  const reason = String(input.replace_reason || '').trim();
+  if (taken && !reason) fail(409, `Ese turno lo tiene ${taken.name}: escribí el motivo de su baja`);
+  if (!isVehicleFree(db, { vehicle_id: vehicleId, pickup_at: now, return_at: choferes.addPeriod(now, 'dia'), shift, exclude_reservation_id: [r.id, ...(taken ? [taken.id] : [])] })) fail(409, 'Ese turno tiene otra reserva');
+  if (taken) dropOut(db, taken.id, { reason, km: input.replace_km, fuel: input.replace_fuel }, userId, now);
+  if (vehicleId !== r.vehicle_id) R.changeVehicle(db, r.id, { vehicle_id: vehicleId, shift, in_km: input.in_km, in_fuel: input.in_fuel, out_km: input.out_km, out_fuel: input.out_fuel }, userId);
+  if (shift !== r.shift) moveShift(db, r.id, { from: now.slice(0, 10) }, userId, now);
+  return R.getReservation(db, r.id);
+}
+
 /** Baja: el chofer deja el auto hoy. Con el auto en su poder se registra la devolución; si todavía no salió, se cancela la reserva. El turno queda libre. */
 function dropOut(db, id, input, userId, now = nowLocal()) {
   assertOn(db);
@@ -213,4 +262,4 @@ function dropOut(db, id, input, userId, now = nowLocal()) {
   return out;
 }
 
-module.exports = { addCover, board, dropOut, enabled, endCover, moveShift };
+module.exports = { addCover, board, drivers, dropOut, enabled, endCover, moveShift, reassign };
