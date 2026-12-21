@@ -77,3 +77,12 @@ test('opción 2: el día libre del chofer no se cobra, deja el turno libre en el
   const c = C.dashboardChoferes(f.db, R.getReservation, day(0));
   assert.deepEqual(c.rest_days.map((x) => [x.customer_name, x.when]), [['Ana', 'hoy']]);
 });
+
+test('cubre de noche: recibe a las 19 y devuelve a las 7 del día siguiente', () => {
+  const f = fleet();
+  setSetting(f.db, 'cover_rate', '30000');
+  const ana = f.rent(f.car('AA 1'), 'Ana', 'noche');
+  T.addCover(f.db, ana, { customer_id: f.who('Beto'), from: day(0), to: day(0) });
+  const k = f.db.prepare("SELECT pickup_at, return_at FROM reservations WHERE source = 'cubre'").get();
+  assert.deepEqual([k.pickup_at, k.return_at], [`${day(0)}T19:00`, `${day(1)}T07:00`]);
+});

@@ -5174,7 +5174,7 @@ async function shiftBoard(view, highlight) {
       return `<div class="sb-cell taller">${tag}<b>${status}</b>${canWrite ? `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(v.plate)}">⋯</summary><div class="menu-list" data-car="${v.id}" data-shift="${shift}"><button type="button" data-do="release">Volver a ponerlo disponible</button><button type="button" data-go="#/flota?estado=${v.status}">Ver el auto</button></div></details>` : ''}</div>`;
     if (c.state === 'libre')
       return `<div class="sb-cell libre">${tag}<b>Libre</b>${!canWrite ? '' : `<span data-car="${v.id}" data-shift="${shift}"><button type="button" class="sb-add" data-do="assign" aria-label="Asignar ${esc(v.plate)}, ${title.toLowerCase()} de ${hours}">+ Asignar</button></span>`}</div>`;
-    const small = c.rest ? 'Franco · turno libre hoy' : c.cover ? `Cubre a <a href="#/reservas/${c.id}">${esc(c.name)}</a> · hasta el ${fmtD(c.cover.to_date).slice(0, 5)}` : c.state === 'reservado' ? `Reservado · ${c.status === 'pendiente' ? 'sin confirmar' : 'todavía no se llevó el auto'}` : c.shift ? '' : 'Auto entero';
+    const small = c.rest ? 'Franco · turno libre hoy' : c.cover ? `Cubre a <a href="#/reservas/${c.id}">${esc(c.name)}</a> · hasta el ${shift === 'noche' ? `${fmtD(localISO(addDays(new Date(`${c.cover.to_date}T12:00`), 1)).slice(0, 10)).slice(0, 5)} a las 7:00` : fmtD(c.cover.to_date).slice(0, 5)}` : c.state === 'reservado' ? `Reservado · ${c.status === 'pendiente' ? 'sin confirmar' : 'todavía no se llevó el auto'}` : c.shift ? '' : 'Auto entero';
     return `<div class="sb-cell ${c.rest ? 'libre' : c.state}${String(c.id) === highlight ? ' just-made' : ''}">${tag}<span class="sb-who"><a href="#/reservas/${c.cover ? c.cover.cover_id : c.id}"><b>${esc(c.cover ? c.cover.name : c.name)}</b></a>${small ? `<small>${small}</small>` : ''}</span>${canWrite ? menu(v, shift, c) : ''}</div>`;
   };
   const list = b.vehicles.filter(FILTERS[boardFilter][1]);
@@ -5324,7 +5324,7 @@ const SHIFT_ACTIONS = {
         [
           { name: 'customer_id', label: 'Quién cubre', type: 'select', required: true, full: true, options: [['', 'Elegí al chofer'], ...people.map((x) => [x.id, [x.full_name, x.doc_number].filter(Boolean).join(' · ')])] },
           { name: 'from', label: 'Desde', type: 'date', required: true },
-          { name: 'to', label: 'Hasta (inclusive)', type: 'date', required: true },
+          { name: 'to', label: shift === 'noche' ? 'Hasta la noche del' : 'Hasta (inclusive)', type: 'date', required: true },
           { type: 'html', html: '<p class="full notice" style="margin:0" role="status" data-cover-total></p>' },
         ],
         { from: first, to: first },
@@ -5342,7 +5342,8 @@ const SHIFT_ACTIONS = {
       let total = 0;
       let n = 0;
       for (let x = new Date(`${form.from.value}T12:00`); n < 61 && localISO(x).slice(0, 10) <= form.to.value; x = addDays(x, 1), n++) total += [0, 5, 6].includes(x.getDay()) ? weekend : base;
-      $('[data-cover-total]', form).textContent = n ? `El que cubre paga ${money(total)} por ${n} día${n === 1 ? '' : 's'}.` : 'Elegí desde y hasta qué día cubre.';
+      const back = shift === 'noche' ? localISO(addDays(new Date(`${form.to.value}T12:00`), 1)).slice(0, 10) : form.to.value;
+      $('[data-cover-total]', form).textContent = n ? `Recibe el ${fmtD(form.from.value)} a las ${shift === 'noche' ? '19:00' : '7:00'} y devuelve el ${fmtD(back)} a las ${shift === 'noche' ? '7:00' : '19:00'}. Paga ${money(total)} por ${n} ${n === 1 ? 'turno' : 'turnos'}.` : 'Elegí desde y hasta qué día cubre.';
     };
     form.addEventListener('input', show);
     show();
@@ -5385,6 +5386,7 @@ const SHIFT_ACTIONS = {
 };
 
 // Pestaña Choferes (pedido de Fede, 21/12): cada chofer con su auto y turno, y desde ahí asignarle o cambiarle el auto.
+let driversFilter = 'todos';
 on(/^\/choferes$/, async (view) => {
   if (!boardOn()) return (location.hash = '#/planning');
   const people = await GET('/planning/drivers');
@@ -5395,17 +5397,47 @@ on(/^\/choferes$/, async (view) => {
     const car = !r ? '<span class="muted">sin auto</span>' : live ? `${esc(r.plate)} · ${shiftName(r.shift)}` : `<span class="muted">reservado ${esc(r.plate || 'sin auto')}</span>`;
     const owes = !live ? '' : r.pending > 0.005 ? `debe ${money(r.pending)}` : r.pending < -0.005 ? `${money(-r.pending)} a favor` : 'al día';
     const name = r ? `<a href="#/reservas/${r.id}">${esc(p.full_name)}</a>` : esc(p.full_name);
-    const act = isContable() || p.blocked_reason || (r && !live) ? '' : `<button class="btn small" type="button" data-assign="${p.id}">${live ? 'Cambiar de auto' : 'Asignar auto'}</button>`;
-    return `<tr data-name="${esc(`${p.full_name} ${p.doc_number || ''} ${r ? r.plate || '' : ''}`.toLowerCase())}"><td>${name}</td><td>${car}</td><td>${owes}</td><td style="text-align:right">${act}</td></tr>`;
+    const menu = [
+      live ? `<button type="button" data-go="#/reservas/${r.id}?accion=pay">Cobrar</button>` : '',
+      `<button type="button" data-go="#/reservas/${r ? r.id : ''}">${live ? 'Ver alquiler' : 'Ver reserva'}</button>`,
+      live && r.shift ? '<button type="button" data-do="move">Cambiar de turno</button>' : '',
+      live && !p.blocked_reason ? `<button type="button" data-assign="${p.id}">Cambiar de auto</button>` : '',
+      '<button type="button" class="danger" data-do="drop">Dar de baja</button>',
+    ].join('');
+    const act = isContable() ? '' : r ? `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(p.full_name)}">⋯</summary><div class="menu-list" data-rental="${p.id}">${menu}</div></details>` : p.blocked_reason ? '' : `<button class="btn small" type="button" data-assign="${p.id}">Asignar auto</button>`;
+    return `<tr data-kind="${live ? 'activos' : r ? 'reservados' : 'baja'}" data-name="${esc(`${p.full_name} ${p.doc_number || ''} ${r ? r.plate || '' : ''}`.toLowerCase())}"><td>${name}</td><td>${car}</td><td>${owes}</td><td style="text-align:right">${act}</td></tr>`;
   };
   const sorted = [...people].sort((a, b) => (b.rental?.status === 'en_curso') - (a.rental?.status === 'en_curso'));
   view.innerHTML = `
     <div class="page-head"><h1>Choferes</h1><div class="actions"><input type="search" data-find placeholder="Buscar por nombre, DNI o patente" aria-label="Buscar chofer"/></div></div>
+    <div class="chips" role="group" aria-label="Mostrar" style="margin-bottom:12px">${[['todos', 'Todos', people.length], ['activos', 'Activos', people.filter((p) => p.rental?.status === 'en_curso').length], ['baja', 'Baja (sin auto)', people.filter((p) => !p.rental).length]].map(([k, label, n]) => `<button type="button" class="chip${k === driversFilter ? ' on' : ''}" data-kind-filter="${k}" aria-pressed="${k === driversFilter}">${label} (${n})</button>`).join('')}</div>
     <div class="card"><table class="table"><thead><tr><th>Chofer</th><th>Auto y turno</th><th>Cuenta</th><th></th></tr></thead><tbody>${sorted.map(row).join('') || '<tr><td colspan="4" class="muted">Todavía no hay choferes cargados.</td></tr>'}</tbody></table></div>`;
-  $('[data-find]', view).addEventListener('input', (e) => {
-    const q = e.target.value.trim().toLowerCase();
-    $$('tbody tr[data-name]', view).forEach((tr) => (tr.hidden = !!q && !tr.dataset.name.includes(q)));
-  });
+  const show = () => {
+    const q = $('[data-find]', view).value.trim().toLowerCase();
+    $$('tbody tr[data-name]', view).forEach((tr) => (tr.hidden = (!!q && !tr.dataset.name.includes(q)) || (driversFilter !== 'todos' && tr.dataset.kind !== driversFilter)));
+  };
+  $('[data-find]', view).addEventListener('input', show);
+  $$('[data-kind-filter]', view).forEach((x) =>
+    x.addEventListener('click', () => {
+      driversFilter = x.dataset.kindFilter;
+      $$('[data-kind-filter]', view).forEach((y) => {
+        y.classList.toggle('on', y === x);
+        y.setAttribute('aria-pressed', y === x);
+      });
+      show();
+    }),
+  );
+  show();
+  $$('[data-go]', view).forEach((x) => x.addEventListener('click', () => (location.hash = x.dataset.go)));
+  // Las mismas acciones del calendario, con el alquiler del chofer.
+  const today = localISO(new Date()).slice(0, 10);
+  $$('[data-do]', view).forEach((x) =>
+    x.addEventListener('click', () => {
+      const p = people.find((y) => y.id === Number(x.parentElement.dataset.rental));
+      const r = p.rental;
+      run(() => SHIFT_ACTIONS[x.dataset.do]({ id: r.vehicle_id, plate: r.plate || '' }, { id: r.id, name: p.full_name, status: r.status, shift: r.shift }, r.shift, { today, date: today }));
+    }),
+  );
   $$('[data-assign]', view).forEach((x) => x.addEventListener('click', () => run(() => assignDriver({ customerId: Number(x.dataset.assign) }))));
 });
 
