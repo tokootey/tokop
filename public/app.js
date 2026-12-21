@@ -3404,9 +3404,9 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         // Efectivo, paga una parte del día: el descuento es sobre lo que paga.
         const o = form.discount && offers.find((x) => x.key === form.discount.value);
         const paid = Number(form.amount.value);
-        const part = o && o.key === 'dia' && paid > 0 && paid < o.net - 0.005;
+        const part = o && o.key === 'dia' && paid > 0 && (paid < o.net - 0.005 || paid > charge(o) + 0.005);
         note.hidden = !(on || part);
-        note.textContent = on ? `Con PayPal se suma ${pct}%: cobrale ${money(Number(form.amount.value) * (1 + pct / 100))}` : part ? `Paga una parte: el ${o.pct}% se descuenta sobre lo que paga (${money(Math.round(paid * o.pct) / 100)} de descuento).` : '';
+        note.textContent = on ? `Con PayPal se suma ${pct}%: cobrale ${money(Number(form.amount.value) * (1 + pct / 100))}` : part ? `${paid < o.net ? 'Paga una parte' : 'Paga de más: lo que sobra queda a favor'}: el ${o.pct}% se descuenta sobre lo que paga (${money(Math.round(paid * o.pct) / 100)} de descuento).` : '';
       };
       form.addEventListener('input', show);
       // Ajuste split_payments: cuánto va al alquiler y cuánto queda de garantía, antes de guardar (lo reparte el servidor).
