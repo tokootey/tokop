@@ -141,6 +141,8 @@ const SHIFT_LABEL = { manana: 'mañana', noche: 'noche' };
 const SHIFT_HOURS = { manana: [7, 19], noche: [19, 7] };
 // shortcut: las tarifas de noche se reconocen por la palabra "noche" en su código o nombre; si otra agencia las llama distinto, agregar el turno a la categoría.
 const isNightTariff = (c) => /noche/i.test(`${c.code} ${c.name}`);
+// shortcut: las tarifas con día libre se reconocen por "opción 2" / "op 2" en el código o el nombre (Rental Driver); si otra agencia las llama distinto, marcarlo en la categoría.
+const isRestTariff = (c) => /\bop(ci[oó]n)?\.?\s*2\b/i.test(`${c.code} ${c.name}`);
 const WEEKEND_FROM = [['5', 'Viernes a domingo'], ['6', 'Sábado y domingo']];
 const weekendText = (x) => `${Number(x.weekend_from) === 6 ? 'sáb y dom' : 'vie a dom'} ${money(x.weekend_rate)}`;
 const termsFields = () =>
@@ -480,6 +482,7 @@ async function startSession() {
   // Panel de Floty: sólo el dueño de Floty (empresas y dominios), nunca las agencias.
   $('#floty-panel').classList.toggle('hidden', !state.user.platform_admin);
   await loadCatalogs();
+  $('[data-route=choferes]')?.classList.toggle('hidden', !boardOn());
   // El dueño de Floty no alquila autos: ve solo su panel administrativo.
   document.body.classList.toggle('owner', !!state.user.owner_mode);
   if (state.user.owner_mode) {
@@ -2249,8 +2252,10 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
             ? `<div class="qr-dates" style="margin-bottom:8px">
           <label class="qr-field">Turno<select name="shift"><option value="manana">Día · 7:00 a 19:00</option><option value="noche">Noche · 19:00 a 7:00</option><option value="">Auto entero (sin turno)</option></select></label>
           <label class="qr-field">Tarifa<select name="tariff" aria-describedby="err-tariff"></select></label>
+          <label class="qr-field hidden" data-rest>Día libre <small class="muted">(no se cobra)</small><select name="rest_weekday" aria-describedby="err-rest"><option value="">Elegí el día</option>${REST_DAYS.map(([n, d]) => `<option value="${n}">${d}</option>`).join('')}</select></label>
         </div>
-        <p class="field-error hidden" data-err="tariff" id="err-tariff"></p>`
+        <p class="field-error hidden" data-err="tariff" id="err-tariff"></p>
+        <p class="field-error hidden" data-err="rest" id="err-rest"></p>`
             : ''
         }
         <div class="qr-dates">
@@ -2318,9 +2323,11 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
   paintTariffs();
   const noTariff = () => shift === 'noche' && !form.tariff.value;
   const tariff = () => shifts && state.categories.find((x) => x.id === Number(form.tariff.value));
+  // Pedido de Fede (21/12): con las tarifas "opción 2" el chofer tiene un día libre por semana, que se elige al hacer la reserva.
+  const restOn = () => !!tariff() && isRestTariff(tariff());
   const terms = () => {
     const c = tariff();
-    return termsOf({ shift, ...(c ? { day_rate: c.daily_rate, weekend_rate: c.weekend_rate, weekend_from: c.weekend_from } : {}) });
+    return termsOf({ shift, ...(c ? { day_rate: c.daily_rate, weekend_rate: c.weekend_rate, weekend_from: c.weekend_from } : {}), rest_weekday: restOn() ? form.rest_weekday.value : '' });
   };
   const set = () => {
     form.from.value = localISO(from);
@@ -2440,6 +2447,15 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
       setKnown(c);
     }));
   };
+  // Desde Asignaciones o Choferes llega el chofer elegido (?cliente=ID).
+  if (pre.get('cliente'))
+    GET(`/customers/${Number(pre.get('cliente'))}`)
+      .then((c) => {
+        form.doc.value = c.doc_number || '';
+        knownKey = docKey(form.doc.value);
+        setKnown(c);
+      })
+      .catch(() => {});
   // Ajuste customer_search: buscar al cliente ya cargado por nombre o documento, sin pasar por "Más opciones".
   const find = $('#qr-find', form);
   if (find) {
@@ -2536,11 +2552,17 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
     }
     if (e.target.name === 'shift') {
       setShift(e.target.value);
+      $('[data-rest]', form).classList.add('hidden');
       set();
       return load();
     }
     if (e.target.name === 'tariff') {
       showErr('tariff');
+      $('[data-rest]', form).classList.toggle('hidden', !restOn());
+      return load();
+    }
+    if (e.target.name === 'rest_weekday') {
+      showErr('rest');
       return load();
     }
     if (e.target.name !== 'from' && e.target.name !== 'to') return;
@@ -2573,10 +2595,12 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
     showErr('doc', docOk ? '' : 'Escribí el documento del cliente.');
     const tariffOk = !noTariff() || agreed() !== null;
     if (shifts) showErr('tariff', tariffOk ? '' : 'Elegí la tarifa de noche.');
+    const restOk = !(shifts && restOn() && form.rest_weekday.value === '');
+    if (shifts) showErr('rest', restOk ? '' : 'Elegí el día libre del chofer.');
     showErr('car', c ? '' : 'Elegí un auto de la lista.');
     showErr('name', name ? '' : 'Escribí el nombre y apellido del cliente.');
     showErr('phone', validPhone(phone) ? '' : phoneError());
-    if (!c || !name || !validPhone(phone) || !docOk || !tariffOk) {
+    if (!c || !name || !validPhone(phone) || !docOk || !tariffOk || !restOk) {
       $('.field-error:not(.hidden)', form)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
       return;
     }
@@ -4730,7 +4754,7 @@ function rentalCardHtml(r) {
     ${
       r.periods.length
         ? `<div class="table-scroll"><table class="mini"><thead><tr><th>#</th><th>Desde</th><th>Hasta</th><th class="right">Importe</th></tr></thead><tbody>${r.periods
-            .map((p) => `<tr><td>${p.n}</td><td class="nowrap">${fmtDT(p.start_at)}</td><td class="nowrap">${fmtDT(p.end_at)}</td><td class="right">${p.amount > 0 ? money(p.amount) : 'Libre'}</td></tr>`)
+            .map((p) => `<tr><td>${p.n}</td><td class="nowrap">${fmtDT(p.start_at)}</td><td class="nowrap">${fmtDT(p.end_at)}</td><td class="right">${p.amount > 0 ? money(p.amount) : `Día libre · ${money(0)}`}</td></tr>`)
             .join('')}</tbody></table></div>
     ${open ? `<p class="muted">Alquiler por tiempo indeterminado: se suma un ${periodWord(1)} más solo, cobrado por adelantado, hasta que registres la devolución.</p>` : ''}`
         : ''
@@ -4799,6 +4823,12 @@ function choferesCards(c) {
     card(
       'Licencia vencida',
       c.license_expired.map((r) => `<div class="dayrow"><div><a href="#/reservas/${r.id}"><b>${esc(r.customer_name)}</b></a></div><div><small>Venció</small><b class="error">${fmtD(r.license_expiry)}</b></div></div>`),
+    ),
+    card(
+      'Turnos libres por franco',
+      (c.rest_days || []).map(
+        (r) => `<div class="dayrow"><span class="plate">${esc(r.vehicle_plate || '')}</span><div><a href="#/reservas/${r.id}"><b>${esc(r.customer_name)}</b></a><small>franco${r.shift ? ` · turno ${SHIFT_LABEL[r.shift]}` : ''}</small></div><div><small>Queda libre</small><b>${r.when}</b></div></div>`,
+      ),
     ),
     card(
       'Les toca service',
@@ -5127,6 +5157,7 @@ async function shiftBoard(view, highlight) {
       live ? `<button type="button" data-go="${open}">Ver alquiler</button>` : '',
       c.status === 'confirmada' ? `<button type="button" data-go="${open}?accion=checkout">Entregar el auto</button>` : '',
       live && c.shift ? '<button type="button" data-do="move">Cambiar de turno</button>' : '',
+      live && c.shift ? '<button type="button" data-do="assign">Poner otro chofer</button>' : '',
       live ? `<button type="button" data-go="${open}?accion=changeCar">Cambiar de auto</button>` : c.status === 'finalizada' ? '' : `<button type="button" data-go="${open}?accion=assign">Cambiar de auto</button>`,
       live && c.shift && !c.cover && Number(state.settings.cover_rate) > 0 ? '<button type="button" data-do="cover">Asignar un cubre</button>' : '',
       c.cover ? `<button type="button" data-go="#/reservas/${c.cover.cover_id}?accion=pay">Cobrarle al cubre</button><button type="button" data-do="endCover">Terminar o quitar el cubre</button>` : '',
@@ -5138,11 +5169,13 @@ async function shiftBoard(view, highlight) {
     const c = v[shift];
     const [title, hours] = SHIFT_TITLE[shift];
     const tag = `<span class="sb-tag">${title}</span>`;
-    if (c.state === 'taller') return `<div class="sb-cell taller">${tag}<b>${v.status === 'mantenimiento' ? 'En taller' : 'Fuera de servicio'}</b></div>`;
+    const status = v.status === 'mantenimiento' ? 'En taller' : 'Fuera de servicio';
+    if (c.state === 'taller')
+      return `<div class="sb-cell taller">${tag}<b>${status}</b>${canWrite ? `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(v.plate)}">⋯</summary><div class="menu-list" data-car="${v.id}" data-shift="${shift}"><button type="button" data-do="release">Volver a ponerlo disponible</button><button type="button" data-go="#/flota?estado=${v.status}">Ver el auto</button></div></details>` : ''}</div>`;
     if (c.state === 'libre')
-      return `<div class="sb-cell libre">${tag}<b>Libre</b>${!canWrite ? '' : `<a class="sb-add" href="#/reservas/nueva?vehiculo=${v.id}&desde=${b.date}&hasta=${localISO(addDays(d, 7)).slice(0, 10)}&turno=${shift}" aria-label="Asignar ${esc(v.plate)}, ${title.toLowerCase()} de ${hours}">+ Asignar</a>`}</div>`;
-    const small = c.cover ? `Cubre a <a href="#/reservas/${c.id}">${esc(c.name)}</a> · hasta el ${fmtD(c.cover.to_date).slice(0, 5)}` : c.state === 'reservado' ? `Reservado · ${c.status === 'pendiente' ? 'sin confirmar' : 'todavía no se llevó el auto'}` : c.shift ? '' : 'Auto entero';
-    return `<div class="sb-cell ${c.state}${String(c.id) === highlight ? ' just-made' : ''}">${tag}<span class="sb-who"><a href="#/reservas/${c.cover ? c.cover.cover_id : c.id}"><b>${esc(c.cover ? c.cover.name : c.name)}</b></a>${small ? `<small>${small}</small>` : ''}</span>${canWrite ? menu(v, shift, c) : ''}</div>`;
+      return `<div class="sb-cell libre">${tag}<b>Libre</b>${!canWrite ? '' : `<span data-car="${v.id}" data-shift="${shift}"><button type="button" class="sb-add" data-do="assign" aria-label="Asignar ${esc(v.plate)}, ${title.toLowerCase()} de ${hours}">+ Asignar</button></span>`}</div>`;
+    const small = c.rest ? 'Franco · turno libre hoy' : c.cover ? `Cubre a <a href="#/reservas/${c.id}">${esc(c.name)}</a> · hasta el ${fmtD(c.cover.to_date).slice(0, 5)}` : c.state === 'reservado' ? `Reservado · ${c.status === 'pendiente' ? 'sin confirmar' : 'todavía no se llevó el auto'}` : c.shift ? '' : 'Auto entero';
+    return `<div class="sb-cell ${c.rest ? 'libre' : c.state}${String(c.id) === highlight ? ' just-made' : ''}">${tag}<span class="sb-who"><a href="#/reservas/${c.cover ? c.cover.cover_id : c.id}"><b>${esc(c.cover ? c.cover.name : c.name)}</b></a>${small ? `<small>${small}</small>` : ''}</span>${canWrite ? menu(v, shift, c) : ''}</div>`;
   };
   const list = b.vehicles.filter(FILTERS[boardFilter][1]);
   view.innerHTML = `
@@ -5182,7 +5215,80 @@ async function shiftBoard(view, highlight) {
   $('.just-made', view)?.scrollIntoView({ block: 'center' });
 }
 
+/**
+ * Pedido de Fede (21/12): asignar un chofer a un turno (o un auto a un chofer) eligiendo de la lista de choferes, con el auto que tiene cada uno.
+ * Si ya tiene auto, se le cambia (mismo alquiler); si el turno lo tiene otro, ese pasa a baja. Sin auto o nuevo, sigue en Nueva reserva.
+ */
+async function assignDriver({ vehicleId = null, shift = null, customerId = null }) {
+  const today = localISO(new Date()).slice(0, 10);
+  const [people, b] = await Promise.all([GET('/planning/drivers'), GET(`/planning/shifts?date=${today}${branchQS('&')}`)]);
+  const cells = b.vehicles.flatMap((v) => ['manana', 'noche'].map((s) => ({ v, s, c: v[s] }))).filter((x) => ['libre', 'asignado', 'cubre'].includes(x.c.state));
+  const shiftName = (s) => (s ? SHIFT_TITLE[s][0].toLowerCase() : 'auto entero');
+  const where = (p) => (!p.rental ? 'sin auto' : p.rental.status === 'en_curso' ? `${p.rental.plate} · ${shiftName(p.rental.shift)}` : `reservado ${p.rental.plate || 'sin auto'}`);
+  const fixedCell = vehicleId && cells.find((x) => x.v.id === vehicleId && x.s === shift);
+  const fixedDriver = customerId && people.find((p) => p.id === customerId);
+  const holder = (x) => (x && x.c.state !== 'libre' && x.c.status === 'en_curso' ? x.c : null);
+  const options = fixedCell
+    ? [['', 'Elegí al chofer'], ...people.filter((p) => p.full_name !== (holder(fixedCell) || {}).name && !p.blocked_reason).map((p) => [p.id, `${p.full_name} (${where(p)})`]), ['nuevo', '+ Chofer nuevo']]
+    : [['', 'Elegí el auto y el turno'], ...cells.filter((x) => !(fixedDriver.rental && x.v.id === fixedDriver.rental.vehicle_id && x.s === fixedDriver.rental.shift)).map((x) => [`${x.v.id}|${x.s}`, `${x.v.plate} · ${shiftName(x.s)} · ${x.c.state === 'libre' ? 'libre' : `lo tiene ${x.c.name}`}`])];
+  openModal(
+    fixedCell ? `Asignar ${fixedCell.v.plate} · turno ${shiftName(shift)}` : `${fixedDriver.rental ? 'Cambiar de auto' : 'Asignar auto'} · ${fixedDriver.full_name}`,
+    `<p style="margin-top:0">${fixedCell ? `${SHIFT_TITLE[shift][1]}. Si el chofer ya tiene auto, deja ese y se lleva este: sigue con su alquiler, su cuenta y sus pagos.` : `Ahora: ${esc(where(fixedDriver))}.`}</p>${formHtml(
+      [
+        { name: 'pick', label: fixedCell ? 'Chofer' : 'Auto y turno', type: 'select', required: true, full: true, options },
+        { type: 'html', html: '<div class="full form-grid hidden" data-leave style="grid-column:1/-1"><h3 class="full" data-leave-title></h3><label>Km que marca<input name="in_km" type="number" step="any"/></label><label>Combustible<select name="in_fuel">' + FUEL_OPTS.map(([n, t]) => `<option value="${n}"${n === 8 ? ' selected' : ''}>${t}</option>`).join('') + '</select></label></div>' },
+        { type: 'html', html: '<div class="full form-grid hidden" data-replace style="grid-column:1/-1"><h3 class="full" data-replace-title></h3><label class="full">Motivo de la baja<textarea name="replace_reason"></textarea></label><label>Km que marca<input name="replace_km" type="number" step="any"/></label><label>Combustible<select name="replace_fuel">' + FUEL_OPTS.map(([n, t]) => `<option value="${n}"${n === 8 ? ' selected' : ''}>${t}</option>`).join('') + '</select></label></div>' },
+      ],
+      {},
+      'Asignar',
+    )}`,
+    async (d) => {
+      const cell = fixedCell || cells.find((x) => `${x.v.id}|${x.s}` === d.pick);
+      const p = fixedDriver || people.find((x) => String(x.id) === d.pick);
+      const busy = holder(cell);
+      if (p && p.rental && p.rental.status !== 'en_curso') throw new Error(`${p.full_name} tiene una reserva sin entregar (${p.rental.plate || 'sin auto'}): cambiale el auto desde esa reserva`);
+      if (p && p.rental) {
+        await POST('/planning/reassign', { reservation_id: p.rental.id, vehicle_id: cell.v.id, shift: cell.s, in_km: d.in_km, in_fuel: Number(d.in_fuel), replace_reason: d.replace_reason, replace_km: d.replace_km, replace_fuel: Number(d.replace_fuel) });
+        toast(`${p.full_name} quedó en ${cell.v.plate}, turno ${shiftName(cell.s)}${busy ? ` y ${busy.name} pasó a baja` : ''}`);
+        return route();
+      }
+      if (busy) await POST(`/reservations/${busy.id}/drop-out`, { reason: d.replace_reason, km: d.replace_km, fuel: Number(d.replace_fuel) });
+      location.hash = `#/reservas/nueva?vehiculo=${cell.v.id}&desde=${today}&hasta=${localISO(addDays(new Date(`${today}T12:00`), 7)).slice(0, 10)}&turno=${cell.s}${p ? `&cliente=${p.id}` : ''}`;
+    },
+  );
+  const form = $('#modal-body form');
+  let typed = false;
+  form.replace_reason.addEventListener('input', () => (typed = true));
+  const show = () => {
+    const cell = fixedCell || cells.find((x) => `${x.v.id}|${x.s}` === form.pick.value);
+    const p = fixedDriver || people.find((x) => String(x.id) === form.pick.value);
+    const leave = !!(p && p.rental && p.rental.status === 'en_curso' && cell && p.rental.vehicle_id !== cell.v.id);
+    const busy = holder(cell);
+    $('[data-leave]', form).classList.toggle('hidden', !leave);
+    form.in_km.required = leave;
+    if (leave) $('[data-leave-title]', form).textContent = `Auto que deja: ${p.rental.plate}`;
+    $('[data-replace]', form).classList.toggle('hidden', !busy);
+    form.replace_reason.required = form.replace_km.required = !!busy;
+    if (busy) {
+      $('[data-replace-title]', form).textContent = `${busy.name} tiene ese turno y pasa a baja (devuelve ${cell.v.plate})`;
+      if (!typed) form.replace_reason.value = p ? `Lo reemplazó ${p.full_name}` : 'Lo reemplazó otro chofer';
+    }
+  };
+  form.pick.addEventListener('change', show);
+  show();
+}
+
 const SHIFT_ACTIONS = {
+  assign: (v, _c, shift) => assignDriver({ vehicleId: v.id, shift }),
+  release: async (v) => {
+    if (!(await confirmModal({ title: `${v.plate}: volver a ponerlo disponible`, text: 'El auto sale del taller o de "Fuera de servicio" y se puede asignar.', ok: 'Ponerlo disponible' }))) return;
+    const today = localISO(new Date()).slice(0, 10);
+    const open = (await GET(`/maintenance?q=${encodeURIComponent(v.plate)}`)).filter((m) => m.vehicle_id === v.id && m.status === 'abierto');
+    for (const m of open) await PUT(`/maintenance/${m.id}`, { status: 'cerrado', end_date: today });
+    if (!open.length) await PUT(`/vehicles/${v.id}`, { status: 'disponible' });
+    toast(`${v.plate} volvió a la flota`);
+    route();
+  },
   move: (v, c, shift, b) => {
     const to = shift === 'manana' ? 'noche' : 'manana';
     const [title, hours] = SHIFT_TITLE[to];
@@ -5277,6 +5383,31 @@ const SHIFT_ACTIONS = {
     );
   },
 };
+
+// Pestaña Choferes (pedido de Fede, 21/12): cada chofer con su auto y turno, y desde ahí asignarle o cambiarle el auto.
+on(/^\/choferes$/, async (view) => {
+  if (!boardOn()) return (location.hash = '#/planning');
+  const people = await GET('/planning/drivers');
+  const shiftName = (s) => (s ? SHIFT_TITLE[s][0].toLowerCase() : 'auto entero');
+  const row = (p) => {
+    const r = p.rental;
+    const live = r && r.status === 'en_curso';
+    const car = !r ? '<span class="muted">sin auto</span>' : live ? `${esc(r.plate)} · ${shiftName(r.shift)}` : `<span class="muted">reservado ${esc(r.plate || 'sin auto')}</span>`;
+    const owes = !live ? '' : r.pending > 0.005 ? `debe ${money(r.pending)}` : r.pending < -0.005 ? `${money(-r.pending)} a favor` : 'al día';
+    const name = r ? `<a href="#/reservas/${r.id}">${esc(p.full_name)}</a>` : esc(p.full_name);
+    const act = isContable() || p.blocked_reason || (r && !live) ? '' : `<button class="btn small" type="button" data-assign="${p.id}">${live ? 'Cambiar de auto' : 'Asignar auto'}</button>`;
+    return `<tr data-name="${esc(`${p.full_name} ${p.doc_number || ''} ${r ? r.plate || '' : ''}`.toLowerCase())}"><td>${name}</td><td>${car}</td><td>${owes}</td><td style="text-align:right">${act}</td></tr>`;
+  };
+  const sorted = [...people].sort((a, b) => (b.rental?.status === 'en_curso') - (a.rental?.status === 'en_curso'));
+  view.innerHTML = `
+    <div class="page-head"><h1>Choferes</h1><div class="actions"><input type="search" data-find placeholder="Buscar por nombre, DNI o patente" aria-label="Buscar chofer"/></div></div>
+    <div class="card"><table class="table"><thead><tr><th>Chofer</th><th>Auto y turno</th><th>Cuenta</th><th></th></tr></thead><tbody>${sorted.map(row).join('') || '<tr><td colspan="4" class="muted">Todavía no hay choferes cargados.</td></tr>'}</tbody></table></div>`;
+  $('[data-find]', view).addEventListener('input', (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    $$('tbody tr[data-name]', view).forEach((tr) => (tr.hidden = !!q && !tr.dataset.name.includes(q)));
+  });
+  $$('[data-assign]', view).forEach((x) => x.addEventListener('click', () => run(() => assignDriver({ customerId: Number(x.dataset.assign) }))));
+});
 
 // ?r=ID: la reserva recién creada desde el calendario se ve resaltada al volver.
 on(/^\/planning(?:\?r=(\d+))?$/, async (view, highlight) => {

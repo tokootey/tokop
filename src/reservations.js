@@ -876,7 +876,9 @@ function changeVehicle(db, id, input, userId) {
   if (!vehicleId || vehicleId === r.vehicle_id) fail(400, 'Elegí el auto nuevo');
   const v = db.prepare('SELECT * FROM vehicles WHERE id = ?').get(vehicleId);
   if (!v) fail(400, 'Vehículo inexistente');
-  if (v.status === 'alquilado' || !isVehicleFree(db, { vehicle_id: vehicleId, pickup_at: nowLocal(), return_at: r.return_at, exclude_reservation_id: r.id })) fail(409, `El vehículo ${v.plate} no está libre`);
+  // Con turnos alcanza con que esté libre el turno que va a manejar (el otro puede tenerlo otro chofer).
+  const shift = input.shift || r.shift || null;
+  if ((!shift && v.status === 'alquilado') || !isVehicleFree(db, { vehicle_id: vehicleId, pickup_at: nowLocal(), return_at: r.return_at, exclude_reservation_id: r.id, shift })) fail(409, `El vehículo ${v.plate} no está libre`);
   assertBranch(db, userId, vehicleId);
   const old = db.prepare('SELECT km FROM vehicles WHERE id = ?').get(r.vehicle_id);
   const inKm = Number(input.in_km);
