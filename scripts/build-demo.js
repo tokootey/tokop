@@ -40,6 +40,7 @@ for (const file of listJs('src')) {
   if (file === 'src/server.js') continue;
   sources[file] = file === 'src/routes/files.js' ? read('scripts/demo/files-demo.js') : read(file);
 }
+sources['public/neutro.js'] = read('public/neutro.js'); // src/whatsapp.js lo usa
 const profileCode = profile ? read(`scripts/demo/perfiles/${profile}.js`) : null;
 if (profileCode) sources['src/perfil.js'] = profileCode; // vive en src/ para usar require('./db'), etc.
 const profileCompany = profileCode ? (profileCode.match(/const company = '([^']+)'/) || [])[1] : null;
