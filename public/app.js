@@ -5411,21 +5411,23 @@ on(/^\/choferes$/, async (view) => {
     const live = r && r.status === 'en_curso';
     const car = !r ? '<span class="muted">sin auto</span>' : live ? `${esc(r.plate)} · ${shiftName(r.shift)}` : `<span class="muted">reservado ${esc(r.plate || 'sin auto')}</span>`;
     const owes = !live ? '' : r.pending > 0.005 ? `debe ${money(r.pending)}` : r.pending < -0.005 ? `${money(-r.pending)} a favor` : 'al día';
-    const name = r ? `<a href="#/reservas/${r.id}">${esc(p.full_name)}</a>` : esc(p.full_name);
+    const name = `${r ? `<a href="#/reservas/${r.id}">${esc(p.full_name)}</a>` : esc(p.full_name)}${p.paused_reason ? `<br><small class="muted">Pausado: ${esc(p.paused_reason)}</small>` : ''}`;
+    const pause = `<button type="button" data-pause="${p.id}">${p.paused_reason ? 'Reanudar chofer' : 'Pausar chofer'}</button>`;
     const menu = [
       live ? `<button type="button" data-go="#/reservas/${r.id}?accion=pay">Cobrar</button>` : '',
       `<button type="button" data-go="#/reservas/${r ? r.id : ''}">${live ? 'Ver alquiler' : 'Ver reserva'}</button>`,
       live && r.shift ? '<button type="button" data-do="move">Cambiar de horario</button>' : '',
       live && !p.blocked_reason ? `<button type="button" data-assign="${p.id}">Cambiar de auto</button>` : '',
+      pause,
       '<button type="button" class="danger" data-do="drop">Dar de baja</button>',
     ].join('');
-    const act = isContable() ? '' : r ? `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(p.full_name)}">⋯</summary><div class="menu-list" data-rental="${p.id}">${menu}</div></details>` : p.blocked_reason ? '' : `<button class="btn small" type="button" data-assign="${p.id}">Asignar auto</button>`;
-    return `<tr data-kind="${live ? 'activos' : r ? 'reservados' : 'baja'}" data-name="${esc(`${p.full_name} ${p.doc_number || ''} ${r ? r.plate || '' : ''}`.toLowerCase())}"><td>${name}</td><td>${car}</td><td>${owes}</td><td style="text-align:right">${act}</td></tr>`;
+    const act = isContable() ? '' : r ? `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(p.full_name)}">⋯</summary><div class="menu-list" data-rental="${p.id}">${menu}</div></details>` : `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(p.full_name)}">⋯</summary><div class="menu-list">${p.blocked_reason || p.paused_reason ? '' : `<button type="button" data-assign="${p.id}">Asignar auto</button>`}${pause}</div></details>`;
+    return `<tr data-kind="${p.paused_reason ? 'pausados' : live ? 'activos' : r ? 'reservados' : 'baja'}" data-name="${esc(`${p.full_name} ${p.doc_number || ''} ${r ? r.plate || '' : ''}`.toLowerCase())}"><td>${name}</td><td>${car}</td><td>${owes}</td><td style="text-align:right">${act}</td></tr>`;
   };
   const sorted = [...people].sort((a, b) => (b.rental?.status === 'en_curso') - (a.rental?.status === 'en_curso'));
   view.innerHTML = `
     <div class="page-head"><h1>Choferes</h1><div class="actions"><input type="search" data-find placeholder="Buscar por nombre, DNI o patente" aria-label="Buscar chofer"/></div></div>
-    <div class="chips" role="group" aria-label="Mostrar" style="margin-bottom:12px">${[['todos', 'Todos', people.length], ['activos', 'Activos', people.filter((p) => p.rental?.status === 'en_curso').length], ['baja', 'Baja (sin auto)', people.filter((p) => !p.rental).length]].map(([k, label, n]) => `<button type="button" class="chip${k === driversFilter ? ' on' : ''}" data-kind-filter="${k}" aria-pressed="${k === driversFilter}">${label} (${n})</button>`).join('')}</div>
+    <div class="chips" role="group" aria-label="Mostrar" style="margin-bottom:12px">${[['todos', 'Todos', people.length], ['activos', 'Activos', people.filter((p) => !p.paused_reason && p.rental?.status === 'en_curso').length], ['baja', 'Baja (sin auto)', people.filter((p) => !p.paused_reason && !p.rental).length], ['pausados', 'Pausados', people.filter((p) => p.paused_reason).length]].map(([k, label, n]) => `<button type="button" class="chip${k === driversFilter ? ' on' : ''}" data-kind-filter="${k}" aria-pressed="${k === driversFilter}">${label} (${n})</button>`).join('')}</div>
     <div class="card"><table class="table"><thead><tr><th>Chofer</th><th>Auto y turno</th><th>Cuenta</th><th></th></tr></thead><tbody>${sorted.map(row).join('') || '<tr><td colspan="4" class="muted">Todavía no hay choferes cargados.</td></tr>'}</tbody></table></div>`;
   const show = () => {
     const q = $('[data-find]', view).value.trim().toLowerCase();
@@ -5454,6 +5456,18 @@ on(/^\/choferes$/, async (view) => {
     }),
   );
   $$('[data-assign]', view).forEach((x) => x.addEventListener('click', () => run(() => assignDriver({ customerId: Number(x.dataset.assign) }))));
+  $$('[data-pause]', view).forEach((x) =>
+    x.addEventListener('click', () => {
+      const p = people.find((y) => y.id === Number(x.dataset.pause));
+      const save = (body, msg) => run(async () => (await POST(`/planning/drivers/${p.id}/pause`, body), toast(msg), route()));
+      if (p.paused_reason) return save({ paused: false }, `${p.full_name} ya no está en pausa`);
+      openModal(
+        `Pausar a ${p.full_name}`,
+        `<p class="muted" style="margin-top:0">Queda en el filtro "Pausados" con su motivo. No cambia su alquiler ni su cuenta${p.rental ? ': si deja el auto, dalo de baja aparte' : ''}.</p>${formHtml([{ name: 'reason', label: 'Motivo (morosidad, problemas personales…)', required: true, full: true, attrs: 'maxlength="200"' }], {}, 'Pausar')}`,
+        async (d) => save({ reason: d.reason }, `${p.full_name} quedó en pausa`),
+      );
+    }),
+  );
 });
 
 // ?r=ID: la reserva recién creada desde el calendario se ve resaltada al volver.
