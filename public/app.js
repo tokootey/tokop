@@ -2760,7 +2760,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
   // Ajuste quick_return: el auto puede volver ahora y la inspección (km, combustible, fotos) completarse después.
   const received = r.contract && r.contract.received_at;
   if (r.status === 'en_curso') actions.push(`<button class="btn ok" data-act="checkin">${ICON.in}${received ? 'Completar la inspección' : 'Registrar devolución'}</button>`);
-  if (r.status === 'en_curso' && r.shift && choferesMode()) actions.push(`<button class="btn" data-act="shiftChange">${ICON.in}Cambio de turno</button>`);
+  if (r.status === 'en_curso' && r.shift && choferesMode()) actions.push(`<button class="btn" data-act="shiftChange">${ICON.in}Finalizar turno</button>`);
   if (r.status === 'en_curso' && settingOn('quick_return') && !received && !r.periods.length) actions.push('<button class="btn" data-act="receive">Recibir sin inspección</button>');
   // La pre-entrega es sólo para la entrega no presencial (o si ya se hizo una).
   if (!choferesMode() && r.status === 'confirmada' && (r.express || (r.signature && r.signature.pre_delivery))) {
@@ -3149,7 +3149,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     },
     shiftChange: () =>
       openModal(
-        `Cambio de turno · ${r.code}`,
+        `Finalizar turno · ${r.code}`,
         `<p class="muted">El auto pasa al chofer del otro turno y ningún alquiler se cierra. Con estos km se cierran los de este chofer; las fotos le quedan también al que lo recibe.</p>${formHtml(
           [
             { name: 'km', label: `Km que marca el auto (último cargado: ${num(r.vehicle_km)})`, type: 'number', required: true, attrs: `min="${r.vehicle_km}"` },
@@ -3162,7 +3162,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           if (!quickDelivery() && !form.fotos.files.length) return toast('Faltan las fotos del auto: sacá al menos una', true), false;
           const file_ids = await uploadFiles(r.id, 'turno', form.fotos.files);
           const res = await POST(`/reservations/${r.id}/shift-change`, { km: Number(d.km), fuel: Number(d.fuel), file_ids });
-          toast(`Cambio de turno registrado${res.km_charge ? `: se pasó ${num(res.km_charge.km)} km y se le cobran ${money(res.km_charge.amount)}` : ''}`);
+          toast(`Turno finalizado${res.km_charge ? `: se pasó ${num(res.km_charge.km)} km y se le cobran ${money(res.km_charge.amount)}` : ''}`);
           reload();
         },
       ),
@@ -4267,7 +4267,7 @@ const LOG_LABEL = {
   garantia_descontada: 'Descuento de la garantía',
   pago_anulado: 'Movimiento anulado',
   devolucion_deshecha: 'Devolución deshecha: el alquiler sigue en curso',
-  cambio_turno: 'Cambio de turno',
+  cambio_turno: 'Turno finalizado',
   cambio_auto: 'Cambio de auto',
   lectura_km: 'Lectura de km',
   dias_descontados: 'Días descontados',
@@ -5158,7 +5158,7 @@ async function shiftBoard(view, highlight) {
       `<button type="button" data-go="${open}${live ? '?accion=pay' : ''}">${live ? 'Cobrar' : 'Ver reserva'}</button>`,
       live ? `<button type="button" data-go="${open}">Ver alquiler</button>` : '',
       c.status === 'confirmada' ? `<button type="button" data-go="${open}?accion=checkout">Entregar el auto</button>` : '',
-      live && c.shift ? '<button type="button" data-do="move">Cambiar de turno</button>' : '',
+      live && c.shift ? '<button type="button" data-do="move">Cambiar de horario</button>' : '',
       live && c.shift ? '<button type="button" data-do="assign">Poner otro chofer</button>' : '',
       live ? `<button type="button" data-go="${open}?accion=changeCar">Cambiar de auto</button>` : c.status === 'finalizada' ? '' : `<button type="button" data-go="${open}?accion=assign">Cambiar de auto</button>`,
       live && c.shift && !c.cover && Number(state.settings.cover_rate) > 0 ? '<button type="button" data-do="cover">Asignar un cubre</button>' : '',
@@ -5310,14 +5310,14 @@ const SHIFT_ACTIONS = {
     const tariffs = state.categories.filter((x) => x.active && isNightTariff(x) === (to === 'noche'));
     const tomorrow = localISO(addDays(new Date(`${b.today}T12:00`), 1)).slice(0, 10);
     openModal(
-      `Cambiar de turno · ${c.name}`,
+      `Cambiar de horario · ${c.name}`,
       `<p style="margin-top:0">Pasa al turno <b>${title.toLowerCase()}</b> (${hours}) con el mismo auto, ${esc(v.plate)}. La cuenta y los pagos siguen igual.</p>${formHtml(
         [
           { name: 'from', label: 'Desde cuándo', type: 'select', required: true, options: [[tomorrow, `Mañana ${fmtD(tomorrow)}`], [b.today, `Hoy ${fmtD(b.today)} (la jornada de hoy se cambia por la del turno nuevo)`]] },
           { name: 'tariff', label: 'Tarifa del turno nuevo', type: 'select', required: to === 'noche', options: [...(to === 'noche' ? [['', 'Elegí la tarifa de noche']] : []), ...tariffs.map((x) => [x.id, `${x.code} · ${money(x.daily_rate)}${x.weekend_rate > 0 ? ` (${weekendText(x)})` : ''}`])] },
         ],
         { from: tomorrow },
-        'Cambiar de turno',
+        'Cambiar de horario',
       )}`,
       async (d) => {
         const t = tariffs.find((x) => x.id === Number(d.tariff));
@@ -5415,7 +5415,7 @@ on(/^\/choferes$/, async (view) => {
     const menu = [
       live ? `<button type="button" data-go="#/reservas/${r.id}?accion=pay">Cobrar</button>` : '',
       `<button type="button" data-go="#/reservas/${r ? r.id : ''}">${live ? 'Ver alquiler' : 'Ver reserva'}</button>`,
-      live && r.shift ? '<button type="button" data-do="move">Cambiar de turno</button>' : '',
+      live && r.shift ? '<button type="button" data-do="move">Cambiar de horario</button>' : '',
       live && !p.blocked_reason ? `<button type="button" data-assign="${p.id}">Cambiar de auto</button>` : '',
       '<button type="button" class="danger" data-do="drop">Dar de baja</button>',
     ].join('');
@@ -7071,7 +7071,7 @@ on(/^\/config$/, async (view) => {
       { name: 'late_fee_per_day', label: 'Recargo por cada día de atraso en el pago', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
       { name: 'late_grace_days', label: 'Días de tolerancia antes del recargo', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
       { name: 'quick_delivery', label: 'Entregar sin pedir datos del cliente ni licencia, y entregar y recibir el auto sin fotos obligatorias', type: 'checkbox', full: true, when: () => choferesMode() },
-      { name: 'shift_board', label: 'Calendario de asignaciones: quién tiene cada auto de día y de noche, con cambio de turno, cubres y bajas', type: 'checkbox', full: true, when: payModes },
+      { name: 'shift_board', label: 'Calendario de asignaciones: quién tiene cada auto de día y de noche, con cambio de horario, cubres y bajas', type: 'checkbox', full: true, when: payModes },
       { name: 'cover_rate', label: 'Lo que paga por día un cubre (0 = sin cubres)', type: 'number', attrs: 'min="0"', when: payModes },
       { name: 'cover_weekend_rate', label: 'Lo que paga un cubre de viernes a domingo (0 = lo mismo)', type: 'number', attrs: 'min="0"', when: payModes },
       { name: 'charge_delay_hours', label: 'Horas después de empezar el turno para sumar la jornada (3 = 10:00 y 22:00)', type: 'number', attrs: 'min="0" max="11" step="1"', when: () => choferesMode() && state.settings.rent_period === 'dia' },

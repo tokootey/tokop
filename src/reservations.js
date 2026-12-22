@@ -841,7 +841,7 @@ function checkin(db, id, input, userId) {
 function shiftChange(db, id, input, userId) {
   const r = getReservation(db, id);
   if (!r) fail(404, 'Reserva inexistente');
-  if (r.status !== 'en_curso' || !r.shift) fail(409, 'El cambio de turno es para un alquiler por turno en curso');
+  if (r.status !== 'en_curso' || !r.shift) fail(409, 'Finalizar turno es para un alquiler por turno en curso');
   const km = Number(input.km);
   const vehicle = db.prepare('SELECT km, fuel FROM vehicles WHERE id = ?').get(r.vehicle_id);
   if (!Number.isFinite(km) || km < vehicle.km) fail(400, `El auto ya tiene cargados ${vehicle.km} km: la lectura no puede ser menor`);
