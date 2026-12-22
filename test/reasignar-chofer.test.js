@@ -86,3 +86,17 @@ test('cubre de noche: recibe a las 19 y devuelve a las 7 del día siguiente', ()
   const k = f.db.prepare("SELECT pickup_at, return_at FROM reservations WHERE source = 'cubre'").get();
   assert.deepEqual([k.pickup_at, k.return_at], [`${day(0)}T19:00`, `${day(1)}T07:00`]);
 });
+
+test('pausar a un chofer: queda marcado con su motivo, pide motivo y al reanudar se limpia; el alquiler no cambia', () => {
+  const f = fleet();
+  const ana = f.rent(f.car('AA 1'), 'Ana', 'manana');
+  const id = f.db.prepare('SELECT customer_id FROM reservations WHERE id = ?').get(ana).customer_id;
+  assert.throws(() => T.pauseDriver(f.db, id, { reason: '  ' }), /motivo/);
+  assert.throws(() => T.pauseDriver(f.db, 9999, { reason: 'x' }), /No existe/);
+  T.pauseDriver(f.db, id, { reason: 'Morosidad' });
+  const p = T.drivers(f.db).find((x) => x.id === id);
+  assert.equal(p.paused_reason, 'Morosidad');
+  assert.equal(p.rental.status, 'en_curso');
+  T.pauseDriver(f.db, id, { paused: false });
+  assert.equal(T.drivers(f.db).find((x) => x.id === id).paused_reason, null);
+});

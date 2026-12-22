@@ -829,6 +829,7 @@ function migrate(db) {
   for (const col of ['holder', 'drivers']) if (!has('reservations', col)) db.exec(`ALTER TABLE reservations ADD COLUMN ${col} TEXT`);
   // Cliente bloqueado: con motivo cargado no se le toman reservas (vacío = no está bloqueado).
   if (!has('customers', 'blocked_reason')) db.exec('ALTER TABLE customers ADD COLUMN blocked_reason TEXT');
+  if (!has('customers', 'paused_reason')) db.exec('ALTER TABLE customers ADD COLUMN paused_reason TEXT'); // chofer en pausa (pestaña Choferes): con motivo = pausado
   if (!has('customers', 'internal_notes')) db.exec('ALTER TABLE customers ADD COLUMN internal_notes TEXT'); // notas del equipo: nunca salen en documentos (ajuste customer_notes_docs)
   for (const col of ['workplace', 'alt_contact']) if (!has('customers', col)) db.exec(`ALTER TABLE customers ADD COLUMN ${col} TEXT`);
   if (!has('payments', 'notes')) db.exec('ALTER TABLE payments ADD COLUMN notes TEXT');

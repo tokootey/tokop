@@ -205,13 +205,25 @@ function drivers(db) {
     )
     .all();
   return db
-    .prepare("SELECT id, full_name, doc_number, phone, blocked_reason FROM customers WHERE anonymized_at IS NULL ORDER BY full_name COLLATE NOCASE")
+    .prepare("SELECT id, full_name, doc_number, phone, blocked_reason, paused_reason FROM customers WHERE anonymized_at IS NULL ORDER BY full_name COLLATE NOCASE")
     .all()
     .map((c) => {
       const r = rentals.find((x) => x.customer_id === c.id);
       const live = r && r.status === 'en_curso';
       return { ...c, rental: r ? { id: r.id, status: r.status, shift: r.shift, vehicle_id: r.vehicle_id, plate: r.plate, pending: live ? R.getReservation(db, r.id).balance.pending : null } : null };
     });
+}
+
+/**
+ * Pedido de Fede (21/12): chofer "pausado" (morosidad, problemas personales). Es una marca con su motivo para filtrarlos:
+ * no toca el alquiler ni la cuenta. Sin motivo (paused: false) lo reanuda.
+ */
+function pauseDriver(db, customerId, input) {
+  assertOn(db);
+  const reason = input.paused === false ? null : String(input.reason || '').trim().slice(0, 200);
+  if (reason === '') fail(400, 'Escribí el motivo de la pausa');
+  if (!db.prepare('UPDATE customers SET paused_reason = ? WHERE id = ? AND anonymized_at IS NULL').run(reason, Number(customerId)).changes) fail(404, 'No existe ese chofer');
+  return { ok: true, paused_reason: reason };
 }
 
 /**
@@ -262,4 +274,4 @@ function dropOut(db, id, input, userId, now = nowLocal()) {
   return out;
 }
 
-module.exports = { addCover, board, drivers, dropOut, enabled, endCover, moveShift, reassign };
+module.exports = { addCover, board, drivers, dropOut, enabled, endCover, moveShift, pauseDriver, reassign };

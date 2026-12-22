@@ -472,6 +472,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   router.post('/reservations/:id/covers', (req, res) => res.json(turnos.addCover(db, req.params.id, req.body || {}, req.user.id)));
   router.post('/reservations/:id/covers/:cover/end', (req, res) => res.json(turnos.endCover(db, req.params.id, req.params.cover, { remove: (req.body || {}).remove === true }, req.user.id)));
   router.get('/planning/drivers', (req, res) => res.json(turnos.drivers(db)));
+  router.post('/planning/drivers/:id/pause', (req, res) => res.json(turnos.pauseDriver(db, req.params.id, req.body || {})));
   router.post('/planning/reassign', (req, res) => res.json(turnos.reassign(db, req.body || {}, req.user.id)));
   router.post('/reservations/:id/drop-out', (req, res) => res.json(turnos.dropOut(db, req.params.id, req.body || {}, req.user.id)));
 
