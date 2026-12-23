@@ -283,8 +283,8 @@ test('descuentos: si debe días de antes solo queda el del efectivo, sobre hoy; 
   // Debe de antes: no hay semana adelantada, pero el efectivo lleva el 5% sobre el día de hoy (pedido de César, 18/12; test/descuento-atrasado.test.js).
   assert.deepEqual(
     now.discount_offers.map((o) => o.key),
-    now.periods[now.periods.length - 1].amount > 0 ? ['dia'] : [],
-    'solo el del efectivo, salvo que hoy sea su día libre',
+    ['dia'],
+    'solo el del efectivo, también si hoy es su día libre (César, 22/12)',
   );
   assert.throws(() => R.addPayment(db, r.id, { amount: 1, discount: 'semana' }, 1), /no corresponde/);
   // Al día: cualquier semana tiene 3 días a 60.000, 3 a 50.000 y el martes libre.
