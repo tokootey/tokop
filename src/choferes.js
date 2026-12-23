@@ -412,7 +412,7 @@ function discountOffers(db, r, now = nowLocal()) {
       arrears += day.amount;
       if (i > r.periods.length + 60) return [];
     }
-    if (!(day.amount > 0)) return []; // hoy es su día libre
+    // Hoy es su día libre (vale 0) pero debe de antes: el % va igual, sobre lo atrasado (César, 22/12).
     const gross = round2(arrears + day.amount);
     const discount = round2((gross * dayPct) / 100);
     return [{ key: 'dia', pct: dayPct, gross, discount, net: round2(gross - discount), from: day.start_at, started: true, arrears: round2(arrears) }];

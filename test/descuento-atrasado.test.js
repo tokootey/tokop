@@ -95,3 +95,17 @@ test('al otro día, lo que pagó de más ya cuenta: el 5% es sobre lo que falta,
   assert.deepEqual(fin.charges.filter((c) => c.kind === 'descuento').map((c) => c.amount), [-3100, -2635]);
   assert.equal(fin.balance.pending, 0);
 });
+
+test('atrasado y hoy es su día libre: el 5% sale igual, sobre lo atrasado', () => {
+  const f = fleet();
+  const start = hoursAgo(30);
+  const today = C.addPeriod(start, 'dia'); // el período de hoy arranca acá y es su día libre
+  const r = R.createReservation(f.db, { customer_id: f.customer, category_id: f.cat, vehicle_id: f.vehicle, pickup_at: start, return_at: today, status: 'confirmada', shift: 'manana', day_rate: 62000, rest_weekday: new Date(today).getDay() });
+  R.checkout(f.db, r.id, { out_at: start, out_km: 1000, out_fuel: 8 }, 1);
+  C.renew(f.db, r.id);
+  const now = R.getReservation(f.db, r.id);
+  assert.deepEqual(now.periods.map((p) => p.amount), [62000, 0]);
+  assert.deepEqual(now.discount_offers.map((o) => [o.key, o.arrears, o.gross, o.net]), [['dia', 62000, 62000, 58900]]);
+  const paid = R.addPayment(f.db, r.id, { amount: 58900, method: 'efectivo', discount: 'dia' }, 1);
+  assert.equal(paid.balance.pending, 0);
+});
