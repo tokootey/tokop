@@ -5158,6 +5158,7 @@ async function shiftBoard(view, highlight) {
       `<button type="button" data-go="${open}${live ? '?accion=pay' : ''}">${live ? 'Cobrar' : 'Ver reserva'}</button>`,
       live ? `<button type="button" data-go="${open}">Ver alquiler</button>` : '',
       c.status === 'confirmada' ? `<button type="button" data-go="${open}?accion=checkout">Entregar el auto</button>` : '',
+      live && c.shift ? `<button type="button" data-go="${open}?accion=shiftChange">Finalizar turno</button>` : '',
       live && c.shift ? '<button type="button" data-do="move">Cambiar de horario</button>' : '',
       live && c.shift ? '<button type="button" data-do="assign">Poner otro chofer</button>' : '',
       live ? `<button type="button" data-go="${open}?accion=changeCar">Cambiar de auto</button>` : c.status === 'finalizada' ? '' : `<button type="button" data-go="${open}?accion=assign">Cambiar de auto</button>`,
@@ -5175,9 +5176,9 @@ async function shiftBoard(view, highlight) {
     if (c.state === 'taller')
       return `<div class="sb-cell taller">${tag}<b>${status}</b>${canWrite ? `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(v.plate)}">⋯</summary><div class="menu-list" data-car="${v.id}" data-shift="${shift}"><button type="button" data-do="release">Volver a ponerlo disponible</button><button type="button" data-go="#/flota?estado=${v.status}">Ver el auto</button></div></details>` : ''}</div>`;
     if (c.state === 'libre')
-      return `<div class="sb-cell libre">${tag}<b>Libre</b>${!canWrite ? '' : `<span data-car="${v.id}" data-shift="${shift}"><button type="button" class="sb-add" data-do="assign" aria-label="Asignar ${esc(v.plate)}, ${title.toLowerCase()} de ${hours}">+ Asignar</button></span>`}</div>`;
-    const small = c.rest ? 'Franco · turno libre hoy' : c.cover ? `Cubre a <a href="#/reservas/${c.id}">${esc(c.name)}</a> · hasta el ${shift === 'noche' ? `${fmtD(localISO(addDays(new Date(`${c.cover.to_date}T12:00`), 1)).slice(0, 10)).slice(0, 5)} a las 7:00` : fmtD(c.cover.to_date).slice(0, 5)}` : c.state === 'reservado' ? `Reservado · ${c.status === 'pendiente' ? 'sin confirmar' : 'todavía no se llevó el auto'}` : c.shift ? '' : 'Auto entero';
-    return `<div class="sb-cell ${c.rest ? 'libre' : c.state}${String(c.id) === highlight ? ' just-made' : ''}">${tag}<span class="sb-who"><a href="#/reservas/${c.cover ? c.cover.cover_id : c.id}"><b>${esc(c.cover ? c.cover.name : c.name)}</b></a>${small ? `<small>${small}</small>` : ''}</span>${canWrite ? menu(v, shift, c) : ''}</div>`;
+      return `<div class="sb-cell libre">${tag}<b>Libre</b>${!canWrite ? '' : `<span data-car="${v.id}" data-shift="${shift}"><button type="button" class="sb-add" data-do="assign" aria-label="Asignar ${esc(v.plate)}, ${title.toLowerCase()} de ${hours}">+ Asignar</button></span>${Number(state.settings.cover_rate) > 0 ? `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(v.plate)}, ${title.toLowerCase()}">⋯</summary><div class="menu-list" data-car="${v.id}" data-shift="${shift}"><button type="button" data-do="cover">Asignar un cubre</button></div></details>` : ''}`}</div>`;
+    const small = c.rest ? 'Franco · turno libre hoy' : c.ended && !c.cover ? `Finalizó el turno · ${stampLocal(c.ended).slice(11, 16)}` : c.cover ? `${c.cover.alone ? 'Cubre' : `Cubre a <a href="#/reservas/${c.id}">${esc(c.name)}</a>`} · hasta el ${shift === 'noche' ? `${fmtD(localISO(addDays(new Date(`${c.cover.to_date}T12:00`), 1)).slice(0, 10)).slice(0, 5)} a las 7:00` : fmtD(c.cover.to_date).slice(0, 5)}` : c.state === 'reservado' ? `Reservado · ${c.status === 'pendiente' ? 'sin confirmar' : 'todavía no se llevó el auto'}` : c.shift ? '' : 'Auto entero';
+    return `<div class="sb-cell ${c.rest ? 'libre' : c.state}${c.ended && !c.cover && !c.rest ? ' fin' : ''}${String(c.id) === highlight ? ' just-made' : ''}">${tag}<span class="sb-who"><a href="#/reservas/${c.cover ? c.cover.cover_id : c.id}"><b>${esc(c.cover ? c.cover.name : c.name)}</b></a>${small ? `<small>${small}</small>` : ''}</span>${canWrite ? menu(v, shift, c) : ''}</div>`;
   };
   const list = b.vehicles.filter(FILTERS[boardFilter][1]);
   view.innerHTML = `
@@ -5185,7 +5186,7 @@ async function shiftBoard(view, highlight) {
       <div class="actions"><button class="btn" data-week>Ver semana</button><button class="btn" data-day="-1" aria-label="Día anterior">◀</button><input type="date" data-date aria-label="Fecha" value="${b.date}"/><button class="btn" data-day="1" aria-label="Día siguiente">▶</button>${b.date === b.today ? '' : '<button class="btn" data-day="0">Hoy</button>'}${canWrite ? '<a class="btn primary" href="#/reservas/nueva">+ Nueva asignación</a>' : ''}</div></div>
     <input type="search" data-board-q value="${esc(boardQuery)}" placeholder="🔍 Buscar chofer, patente o modelo" aria-label="Buscar chofer o auto" style="width:100%;max-width:360px;margin-bottom:10px"/>
     <div class="chips" role="group" aria-label="Mostrar" style="margin-bottom:12px">${Object.entries(FILTERS).map(([k, [label, f]]) => `<button type="button" class="chip${k === boardFilter ? ' on' : ''}" data-filter="${k}" aria-pressed="${k === boardFilter}">${label} (${b.vehicles.filter(f).length})</button>`).join('')}</div>
-    <div class="legend" style="margin-bottom:10px"><span style="--c:#12965c">Asignado</span><span style="--c:#d1373a">Libre</span><span style="--c:#4aa3f0">Cubre</span><span style="--c:#8b94a6">Reservado</span><span style="--c:#e0a100">En taller</span></div>
+    <div class="legend" style="margin-bottom:10px"><span style="--c:#12965c">Asignado</span><span style="--c:#d1373a">Libre</span><span style="--c:#7c6fd6">Turno finalizado</span><span style="--c:#4aa3f0">Cubre</span><span style="--c:#8b94a6">Reservado</span><span style="--c:#e0a100">En taller</span></div>
     <div class="shift-board">
       <div class="sb-row sb-head"><div>Auto</div>${Object.values(SHIFT_TITLE).map(([t, h]) => `<div><b>${t}</b> · ${h}</div>`).join('')}</div>
       ${list.map((v) => `<div class="sb-row" data-q="${esc(plain([v.plate, v.brand, v.model, v.category_name, ...['manana', 'noche'].flatMap((s) => [v[s].name, v[s].cover && v[s].cover.name])].join(' ')))}"><div class="sb-car"><b>${esc([v.brand, v.model].filter(Boolean).join(' '))}</b><small>${esc(v.plate)} · ${esc(v.category_name)}</small></div>${cell(v, 'manana')}${cell(v, 'noche')}</div>`).join('') || '<p class="muted" style="padding:16px">No hay autos para mostrar.</p>'}
@@ -5329,13 +5330,14 @@ const SHIFT_ACTIONS = {
     if (to === 'manana') $('#modal-body [name=tariff]').options[0].text = 'La del auto';
   },
   cover: async (v, c, shift, b) => {
-    const people = (await GET('/customers')).filter((x) => x.full_name !== c.name && !x.blocked_reason);
+    const alone = c.state === 'libre'; // turno libre: el cubre no reemplaza a nadie
+    const people = (await GET('/customers')).filter((x) => (alone || x.full_name !== c.name) && !x.blocked_reason);
     const base = Number(state.settings.cover_rate);
     const weekend = Number(state.settings.cover_weekend_rate) || base;
     const first = b.date < b.today ? b.today : b.date;
     openModal(
-      `Asignar un cubre · ${c.name}`,
-      `<p style="margin-top:0">Otro chofer maneja ${esc(v.plate)} en el turno ${SHIFT_TITLE[shift][0].toLowerCase()} por unos días. Paga ${money(base)} por día${weekend === base ? '' : ` (${money(weekend)} de viernes a domingo)`} y ${esc(c.name)} paga la diferencia.</p>${formHtml(
+      `Asignar un cubre · ${alone ? v.plate : c.name}`,
+      `<p style="margin-top:0">${alone ? 'Un chofer' : 'Otro chofer'} maneja ${esc(v.plate)} en el turno ${SHIFT_TITLE[shift][0].toLowerCase()} por unos días. Paga ${money(base)} por día${weekend === base ? '' : ` (${money(weekend)} de viernes a domingo)`}${alone ? '. El turno no tiene chofer fijo: cuando termina el cubre vuelve a quedar libre.' : ` y ${esc(c.name)} paga la diferencia.`}</p>${formHtml(
         [
           { name: 'customer_id', label: 'Quién cubre', type: 'select', required: true, full: true, options: [['', 'Elegí al chofer'], ...people.map((x) => [x.id, [x.full_name, x.doc_number].filter(Boolean).join(' · ')])] },
           { name: 'from', label: 'Desde', type: 'date', required: true },
@@ -5346,7 +5348,8 @@ const SHIFT_ACTIONS = {
         'Asignar el cubre',
       )}<p class="muted" style="margin-bottom:0">¿No está en la lista? <a href="#/clientes">Cargalo primero en Clientes</a>.</p>`,
       async (d) => {
-        await POST(`/reservations/${c.id}/covers`, { customer_id: Number(d.customer_id), from: d.from, to: d.to });
+        if (alone) await POST('/planning/covers', { vehicle_id: v.id, shift, customer_id: Number(d.customer_id), from: d.from, to: d.to });
+        else await POST(`/reservations/${c.id}/covers`, { customer_id: Number(d.customer_id), from: d.from, to: d.to });
         toast('Cubre asignado');
         boardDate = d.from;
         route();
@@ -5366,13 +5369,13 @@ const SHIFT_ACTIONS = {
   endCover: (v, c, _shift, b) =>
     openModal(
       `Cubre de ${c.cover.name}`,
-      `<p style="margin-top:0">Cubre a ${esc(c.name)} del ${fmtD(c.cover.from_date)} al ${fmtD(c.cover.to_date)}.</p>${formHtml(
-        [{ name: 'how', label: 'Qué hacer', type: 'select', required: true, full: true, options: [...(c.cover.from_date <= b.today && c.cover.to_date > b.today ? [['hoy', 'Termina hoy: paga hasta hoy']] : []), ['borrar', `Quitarlo entero: no paga nada y ${c.name} paga los días completos`]] }],
+      `<p style="margin-top:0">${c.cover.alone ? `Cubre ${esc(v.plate)}` : `Cubre a ${esc(c.name)}`} del ${fmtD(c.cover.from_date)} al ${fmtD(c.cover.to_date)}.</p>${formHtml(
+        [{ name: 'how', label: 'Qué hacer', type: 'select', required: true, full: true, options: [...(c.cover.from_date <= b.today && c.cover.to_date > b.today ? [['hoy', 'Termina hoy: paga hasta hoy']] : []), ['borrar', c.cover.alone ? 'Quitarlo entero: no paga nada y el turno queda libre' : `Quitarlo entero: no paga nada y ${c.name} paga los días completos`]] }],
         {},
         'Guardar',
       )}`,
       async (d) => {
-        await POST(`/reservations/${c.id}/covers/${c.cover.id}/end`, { remove: d.how === 'borrar' });
+        await POST(c.cover.alone ? `/planning/covers/${c.cover.cover_id}/end` : `/reservations/${c.id}/covers/${c.cover.id}/end`, { remove: d.how === 'borrar' });
         toast('Cubre actualizado');
         route();
       },
@@ -5416,6 +5419,7 @@ on(/^\/choferes$/, async (view) => {
     const menu = [
       live ? `<button type="button" data-go="#/reservas/${r.id}?accion=pay">Cobrar</button>` : '',
       `<button type="button" data-go="#/reservas/${r ? r.id : ''}">${live ? 'Ver alquiler' : 'Ver reserva'}</button>`,
+      live && r.shift ? `<button type="button" data-go="#/reservas/${r.id}?accion=shiftChange">Finalizar turno</button>` : '',
       live && r.shift ? '<button type="button" data-do="move">Cambiar de horario</button>' : '',
       live && !p.blocked_reason ? `<button type="button" data-assign="${p.id}">Cambiar de auto</button>` : '',
       pause,

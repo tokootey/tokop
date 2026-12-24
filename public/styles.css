@@ -1046,6 +1046,7 @@ input[aria-invalid="true"] { border-color: #c62828 !important; box-shadow: 0 0 0
 .sb-car small, .sb-who small { display: block; color: var(--muted); }
 .sb-cell { display: flex; align-items: center; gap: 8px; min-height: 48px; min-width: 0; padding: 5px 6px 5px 12px; border-radius: 10px; border-left: 5px solid var(--sb); background: color-mix(in srgb, var(--sb) 12%, #fff); }
 .sb-cell.asignado { --sb: #12965c; }
+.sb-cell.asignado.fin { --sb: #7c6fd6; }
 .sb-cell.libre { --sb: #d1373a; color: #a3262a; }
 .sb-cell.cubre { --sb: #4aa3f0; }
 .sb-cell.reservado { --sb: #8b94a6; }
