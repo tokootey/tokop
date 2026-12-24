@@ -4,7 +4,7 @@ const { OUT_OF_FLEET, isVehicleFree, notReceived } = require('./availability');
 const choferes = require('./choferes');
 const { getSettings } = require('./db');
 const R = require('./reservations');
-const { fail, fmtLocal, nowLocal, parseLocal, round2, tx } = require('./util');
+const { fail, fmtLocal, nowLocal, parseLocal, round2, toStamp, tx } = require('./util');
 
 /**
  * Calendario de asignaciones (ajuste shift_board, choferes por turnos): quién tiene cada auto de día y de noche,
@@ -36,6 +36,11 @@ function running(db, id) {
 }
 
 /** Los autos con su chofer de día y de noche en una fecha. */
+/** Cubres sin titular: una reserva 'cubre' ya finalizada que no está atada a ningún alquiler. */
+const ALONE = "FROM reservations r JOIN customers c ON c.id = r.customer_id WHERE r.source = 'cubre' AND r.status = 'finalizada' AND r.vehicle_id IS NOT NULL AND r.shift IS NOT NULL AND NOT EXISTS (SELECT 1 FROM shift_covers k WHERE k.cover_id = r.id)";
+/** Último día que cubre: el turno noche termina a la mañana siguiente. */
+const lastDay = (r) => (r.shift === 'noche' ? addDay(r.return_at.slice(0, 10), -1) : r.return_at.slice(0, 10));
+
 function board(db, { date, branch = null }, now = nowLocal()) {
   assertOn(db);
   const today = now.slice(0, 10);
@@ -66,6 +71,12 @@ function board(db, { date, branch = null }, now = nowLocal()) {
        JOIN reservations r ON r.id = s.cover_id JOIN customers c ON c.id = r.customer_id WHERE s.from_date <= ? AND s.to_date >= ?`,
     )
     .all(day, day);
+  // Cubres en un turno libre (sin titular): ocupan el turno los días que cubren.
+  const alone = db.prepare(`SELECT r.id, r.code, r.shift, r.vehicle_id, r.pickup_at, r.return_at, c.full_name AS name ${ALONE} AND r.pickup_at < ? AND r.return_at > ?`).all(to, from);
+  // "Finalizar turno" no cierra el alquiler: el chofer sigue con su turno, pero ese día ya entregó el auto (pedido de César, 24/12).
+  const ended = db
+    .prepare(`SELECT reservation_id, at FROM reservation_log WHERE action = 'cambio_turno' AND detail LIKE '%"entrega_a"%' AND at >= ? AND at < ? ORDER BY id DESC`)
+    .all(toStamp(from), toStamp(choferes.addPeriod(slot('noche', day).start, 'dia')));
   const cell = (v, shift) => {
     const { start, end } = slot(shift, day);
     const r = rentals.find((x) => x.vehicle_id === v.id && (!x.shift || x.shift === shift) && x.pickup_at < end && (x.status === 'en_curso' || (x.in_at || x.return_at) > start));
@@ -73,8 +84,12 @@ function board(db, { date, branch = null }, now = nowLocal()) {
       const cover = covers.find((c) => c.reservation_id === r.id) || null;
       // Su día libre (tarifas "opción 2"): ese día no paga y el turno queda libre (pedido de Fede, 21/12).
       const rest = !cover && r.status === 'en_curso' && r.rest_weekday !== null && r.rest_weekday === parseLocal(`${day}T12:00`).getDay();
-      return { state: cover ? 'cubre' : r.status === 'en_curso' || r.status === 'finalizada' ? 'asignado' : 'reservado', id: r.id, code: r.code, name: r.name, status: r.status, shift: r.shift, cover, rest };
+      // La jornada va desde que empieza el turno hasta que empieza el del día siguiente: entregar unos minutos tarde sigue siendo de hoy.
+      const fin = r.shift && ended.find((x) => x.reservation_id === r.id && x.at >= toStamp(start) && x.at < toStamp(choferes.addPeriod(start, 'dia')));
+      return { state: cover ? 'cubre' : r.status === 'en_curso' || r.status === 'finalizada' ? 'asignado' : 'reservado', id: r.id, code: r.code, name: r.name, status: r.status, shift: r.shift, cover, rest, ended: fin ? fin.at : null };
     }
+    const a = alone.find((x) => x.vehicle_id === v.id && x.shift === shift && x.pickup_at < end && x.return_at > start);
+    if (a) return { state: 'cubre', id: a.id, code: a.code, name: a.name, status: 'finalizada', shift, rest: false, cover: { alone: true, cover_id: a.id, name: a.name, from_date: a.pickup_at.slice(0, 10), to_date: lastDay(a) } };
     return { state: OUT_OF_FLEET.includes(v.status) ? 'taller' : 'libre' };
   };
   return { date: day, today, vehicles: vehicles.map((v) => ({ ...v, manana: cell(v, 'manana'), noche: cell(v, 'noche') })) };
@@ -168,6 +183,68 @@ function addCover(db, id, input, userId) {
     R.log(db, cover, userId, 'creada', `Cubre a ${r.customer_name} en ${r.vehicle_plate} (${r.code})`);
   });
   return R.getReservation(db, r.id);
+}
+
+/** Cubre en un turno libre (pedido de César, 24/12): maneja el auto unos días pagando la tarifa de cubre; no hay titular a quien descontarle. */
+function addFreeCover(db, input, userId) {
+  const s = assertOn(db);
+  if (!(Number(s.cover_rate) > 0)) fail(403, 'Cargá en Configuración cuánto paga un cubre por día');
+  const shift = choferes.SHIFTS[input.shift] ? input.shift : null;
+  const v = db.prepare('SELECT id, plate, category_id, branch_id FROM vehicles WHERE id = ?').get(Number(input.vehicle_id));
+  if (!v || !shift) fail(400, 'Elegí el auto y el turno');
+  const { from, to } = input;
+  if (!isDay(from) || !isDay(to) || to < from) fail(400, 'Elegí desde y hasta qué día cubre');
+  if (to > addDay(from, 60)) fail(400, 'Un cubre se carga por 60 días como mucho');
+  const c = db.prepare('SELECT id, full_name, blocked_reason FROM customers WHERE id = ?').get(Number(input.customer_id));
+  if (!c) fail(400, 'Elegí quién cubre');
+  if (String(c.blocked_reason || '').trim()) fail(409, `Este cliente está bloqueado: ${c.blocked_reason}`);
+  const start = slot(shift, from).start;
+  const end = slot(shift, to).end;
+  const taken = db.prepare(`SELECT 1 ${ALONE} AND r.vehicle_id = ? AND r.shift = ? AND r.pickup_at < ? AND r.return_at > ?`).get(v.id, shift, end, start);
+  if (taken || !isVehicleFree(db, { vehicle_id: v.id, pickup_at: start, return_at: end, shift })) fail(409, `${v.plate} no está libre en ese turno todos esos días`);
+  // El mismo chofer no puede manejar dos autos en el mismo turno.
+  const busy = db
+    .prepare(
+      `SELECT v.plate FROM reservations x JOIN vehicles v ON v.id = x.vehicle_id LEFT JOIN shift_covers k ON k.cover_id = x.id
+       WHERE x.customer_id = ? AND (x.shift IS NULL OR x.shift = ?)
+         AND (x.status = 'en_curso' OR (k.from_date <= ? AND k.to_date >= ?) OR (x.source = 'cubre' AND x.status = 'finalizada' AND k.id IS NULL AND x.pickup_at < ? AND x.return_at > ?))`,
+    )
+    .get(c.id, shift, to, from, end, start);
+  if (busy) fail(409, `${c.full_name} ya maneja ${busy.plate} en ese turno`);
+  const { total, days } = coverTotal(s, from, to);
+  let id;
+  tx(db, () => {
+    const code = R.nextCode(db, 'R');
+    id = Number(
+      db
+        .prepare(
+          `INSERT INTO reservations (code, customer_id, category_id, vehicle_id, pickup_branch_id, return_branch_id, pickup_at, return_at, status, source, days, total, notes, shift, created_by, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'finalizada', 'cubre', ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(code, c.id, v.category_id, v.id, v.branch_id, v.branch_id, start, end, days, total, `Cubre en ${v.plate}, turno sin chofer fijo`, shift, userId || null, nowLocal()).lastInsertRowid,
+    );
+    R.log(db, id, userId, 'creada', `Cubre en ${v.plate}, del ${dmy(from)} al ${dmy(to)}`);
+  });
+  return R.getReservation(db, id);
+}
+
+/** Termina hoy un cubre sin titular o, si se cargó por error (`remove`) o todavía no empezó, lo quita. */
+function endFreeCover(db, coverId, { remove = false } = {}, userId = null, now = nowLocal()) {
+  const s = assertOn(db);
+  if (!db.prepare(`SELECT 1 ${ALONE} AND r.id = ?`).get(Number(coverId))) fail(404, 'Ese cubre ya no está');
+  const cover = R.getReservation(db, coverId);
+  const today = currentDay(cover.shift, now);
+  const from = cover.pickup_at.slice(0, 10);
+  const gone = remove || from > today;
+  if (gone && Math.abs(cover.balance.paid) > 0.005) fail(409, `${cover.customer_name} ya pagó ${cover.balance.paid} de este cubre: anulá o devolvé ese pago primero`);
+  if (!gone && lastDay(cover) <= today) fail(409, 'Ese cubre ya termina hoy');
+  if (gone) db.prepare("UPDATE reservations SET status = 'cancelada', updated_at = ? WHERE id = ?").run(nowLocal(), cover.id);
+  else {
+    const { total, days } = coverTotal(s, from, today);
+    db.prepare('UPDATE reservations SET total = ?, days = ?, return_at = ?, updated_at = ? WHERE id = ?').run(total, days, slot(cover.shift, today).end, nowLocal(), cover.id);
+  }
+  R.log(db, cover.id, userId, 'cubre_terminado', `${cover.customer_name}: ${gone ? 'se quitó' : `hasta el ${dmy(today)}`}`);
+  return R.getReservation(db, cover.id);
 }
 
 /** Termina un cubre hoy o, si se cargó por error (`remove`) o todavía no empezó, lo borra. */
@@ -274,4 +351,4 @@ function dropOut(db, id, input, userId, now = nowLocal()) {
   return out;
 }
 
-module.exports = { addCover, board, drivers, dropOut, enabled, endCover, moveShift, pauseDriver, reassign };
+module.exports = { addCover, addFreeCover, endFreeCover, board, drivers, dropOut, enabled, endCover, moveShift, pauseDriver, reassign };

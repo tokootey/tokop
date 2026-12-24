@@ -154,3 +154,39 @@ test('cubre cargado por error: se quita y el titular vuelve a deber todo; un dí
   T.addCover(f.db, ana, { customer_id: f.who('Caro'), from: day(-2), to: day(-2) });
   assert.equal(f.get(ana).charges.find((c) => c.kind === 'cubre').amount, -10000);
 });
+
+test('cubre en un turno libre: ocupa el turno esos días, debe su tarifa y al terminar queda libre', () => {
+  const f = fleet();
+  const a = f.car('AA 1');
+  f.rent(a, 'Ana', 'manana');
+  const beto = f.who('Beto');
+  assert.throws(() => T.addFreeCover(f.db, { vehicle_id: a, shift: 'manana', customer_id: beto, from: day(0), to: day(1) }), /no está libre/, 'el turno de día lo tiene Ana');
+  const k = T.addFreeCover(f.db, { vehicle_id: a, shift: 'noche', customer_id: beto, from: day(0), to: day(2) });
+  assert.deepEqual([k.status, k.source, k.pickup_at, k.return_at], ['finalizada', 'cubre', `${day(0)}T19:00`, `${day(3)}T07:00`]);
+  assert.equal(k.balance.pending, rateOf(day(0)) + rateOf(day(1)) + rateOf(day(2)));
+  const c = f.cell('AA 1', 'noche', day(2));
+  assert.deepEqual([c.state, c.name, c.cover.alone, c.cover.to_date], ['cubre', 'Beto', true, day(2)]);
+  assert.equal(f.cell('AA 1', 'noche', day(3)).state, 'libre');
+  assert.equal(f.cell('AA 1', 'manana', day(1)).name, 'Ana', 'el otro turno no cambia');
+  assert.throws(() => T.addFreeCover(f.db, { vehicle_id: a, shift: 'noche', customer_id: f.who('Caro'), from: day(1), to: day(1) }), /no está libre/);
+  assert.throws(() => T.addFreeCover(f.db, { vehicle_id: f.car('AA 2'), shift: 'noche', customer_id: beto, from: day(2), to: day(4) }), /ya maneja AA 1/);
+  // Termina hoy: paga solo hoy. Quitarlo entero: el turno queda libre.
+  const now = `${day(0)}T20:00`;
+  assert.equal(T.endFreeCover(f.db, k.id, {}, 1, now).balance.pending, rateOf(day(0)));
+  assert.equal(f.cell('AA 1', 'noche', day(1)).state, 'libre');
+  T.endFreeCover(f.db, k.id, { remove: true }, 1, now);
+  assert.equal(f.cell('AA 1', 'noche', day(0)).state, 'libre');
+});
+
+test('finalizar turno: el chofer sigue con su turno, pero el calendario marca que hoy ya entregó el auto', () => {
+  const f = fleet();
+  const a = f.car('AA 1');
+  const ana = f.rent(a, 'Ana', 'manana');
+  f.rent(a, 'Beto', 'noche');
+  assert.equal(f.cell('AA 1', 'manana', day(0)).ended, null);
+  R.shiftChange(f.db, ana, { km: 1200, fuel: 8 }, 1);
+  const c = f.cell('AA 1', 'manana', day(0));
+  assert.deepEqual([c.state, c.status, !!c.ended], ['asignado', 'en_curso', true]);
+  assert.equal(f.cell('AA 1', 'noche', day(0)).ended, null, 'el que recibe no finalizó nada');
+  assert.equal(f.cell('AA 1', 'manana', day(1)).ended, null, 'mañana vuelve a tener su turno');
+});
