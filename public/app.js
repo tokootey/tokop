@@ -1395,45 +1395,76 @@ function buildCashPdf(c, branchName, account = '') {
   const name = ['caja', c.date, oneDay ? '' : `a-${c.to}`, account.replace(/[^\p{L}\d]+/gu, '-')].filter(Boolean).join('-');
   return { doc, filename: `${name}.pdf` };
 }
-/** Resumen para el chofer (A4): lo que pagó y lo que debe hasta hoy. `d` es lo mismo que ve en su link de pagos. */
+/**
+ * Resumen para el chofer (A4), con el formato que pidió César (24/12): alquileres y cargos, menos pagos y descuentos, y el saldo.
+ * `d` es lo mismo que ve en su link de pagos; el saldo es su "debe hasta hoy" (sin las jornadas que todavía no se sumaron).
+ */
 function buildStatementPdf(r, d) {
   const { jsPDF } = window.jspdf;
   const doc = localizePdf(new jsPDF({ unit: 'mm', format: 'a4' }));
   const table = (opts) => (typeof window.autoTable === 'function' ? window.autoTable(doc, localizeTable(opts)) : doc.autoTable(localizeTable(opts)));
   const M = 15;
-  const bold = (content) => ({ content, styles: { fontStyle: 'bold' } });
+  const bold = (content) => ({ content, styles: { fontStyle: 'bold', fillColor: [230, 235, 240] } });
+  const dm = (x) => fmtD(x).slice(0, 5);
+  const sum = (list) => Math.round(list.reduce((a, x) => a + x.amount, 0) * 100) / 100;
   const base = {
     theme: 'grid',
     margin: { left: M, right: M },
     styles: { fontSize: 9, cellPadding: 1.5, lineColor: [200, 200, 200], lineWidth: 0.2, textColor: [17, 17, 17] },
     headStyles: { fillColor: [31, 41, 55], textColor: 255 },
+    columnStyles: { 0: { cellWidth: 32 }, 2: { halign: 'right', cellWidth: 40 } },
   };
-  doc.setFont('helvetica', 'bold').setFontSize(16).text(state.settings.company_name || '', M, 20);
-  doc.setFontSize(12).text('RESUMEN DE PAGOS', 210 - M, 19, { align: 'right' });
-  doc.setFont('helvetica', 'normal').setFontSize(10).text(fmtD(ymd(new Date())), 210 - M, 25, { align: 'right' });
-  doc.text([r.customer_name, r.vehicle_plate, r.code].filter(Boolean).join(' · '), M, 28);
+  const title = (text) => {
+    const y = doc.lastAutoTable ? doc.lastAutoTable.finalY + 9 : 40;
+    doc.setFont('helvetica', 'bold').setFontSize(11).text(text, M, y);
+    return y + 3;
+  };
+  const shift = r.shift ? `turno ${SHIFT_TITLE[r.shift][0].toLowerCase()}` : '';
+  const due = r.periods.filter((p) => d.due_periods.includes(p.n));
+  const owed = [
+    ...due.map((p) => ({ at: p.start_at, when: `${dm(p.start_at)} al ${dm(p.end_at)}`, what: p.amount > 0 ? ['Alquiler', shift].filter(Boolean).join(' ') : 'Día libre', amount: p.amount })),
+    // Las garantías no son parte del alquiler, y los descuentos van con los pagos.
+    ...r.charges.filter((c) => c.kind !== 'descuento' && c.kind !== 'cubre').map((c) => ({ at: c.date || '', when: c.date ? dm(c.date) : '', what: `${c.description || 'Cargo'}${c.km ? ` (${num(c.km)} km)` : ''}`, amount: c.amount })),
+    ...(r.late_fee && r.late_fee.total ? [{ at: '9', when: dm(ymd(new Date())), what: 'Recargo por atraso', amount: r.late_fee.total }] : []),
+  ];
+  const paid = [
+    ...r.payments.filter((p) => p.kind === 'pago' || p.kind === 'devolucion').map((p) => ({ at: stampLocal(p.created_at), what: `${PAYMENT_KINDS[p.kind]} · ${p.method}`, amount: p.kind === 'pago' ? p.amount : -p.amount })),
+    ...r.charges.filter((c) => c.kind === 'descuento' || c.kind === 'cubre').map((c) => ({ at: c.date, what: `${c.kind === 'cubre' ? 'Cubre' : 'Descuento'} · ${c.description}`, amount: -c.amount })),
+  ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const charges = sum(owed);
+  const credits = sum(paid);
+  const balance = Math.round((charges - credits) * 100) / 100;
+
+  doc.setFont('helvetica', 'bold').setFontSize(15).text('RESUMEN DE ALQUILER Y PAGOS', 105, 18, { align: 'center' });
+  const nameW = doc.setFontSize(11).getTextWidth(state.settings.company_name || '');
+  doc.text(state.settings.company_name || '', M, 26);
+  doc.setFont('helvetica', 'normal').text(['', r.customer_name, r.vehicle_plate && `Dominio ${r.vehicle_plate}`, r.code].filter((x) => x !== null && x !== undefined && x !== false).join(' · '), M + nameW, 26);
+  doc.setFontSize(9).text([`Fecha: ${fmtD(ymd(new Date()))}`, r.shift && `Turno ${SHIFT_TITLE[r.shift][0].toLowerCase()}`, due.length && `Período: ${fmtD(due[0].start_at)} al ${fmtD(due[due.length - 1].end_at)}`].filter(Boolean).join(' · '), M, 32);
+
   table({
     ...base,
-    startY: 34,
-    columnStyles: { 1: { halign: 'right', cellWidth: 45 } },
-    head: [['Lo que debe hasta hoy', '']],
+    startY: title('1. Detalle de alquileres y cargos'),
+    head: [['Fecha / período', 'Detalle', 'Importe']],
+    body: [...owed.map((x) => [x.when, x.what, money(x.amount)]), ['', bold('TOTAL ALQUILERES Y CARGOS'), bold(money(charges))]],
+  });
+  table({
+    ...base,
+    startY: title('2. Pagos y descuentos registrados'),
+    head: [['Fecha', 'Concepto', 'Importe']],
+    body: paid.length ? [...paid.map((p) => [dm(p.at), p.what, money(p.amount)]), ['', bold('TOTAL PAGOS Y DESCUENTOS'), bold(money(credits))]] : [[{ content: 'Todavía no hay pagos registrados', colSpan: 3 }]],
+  });
+  table({
+    ...base,
+    startY: title('3. Saldo final'),
+    pageBreak: 'avoid', // el saldo, entero en una misma hoja
+    columnStyles: { 1: { halign: 'right', cellWidth: 40 } },
+    head: [['Concepto', 'Importe']],
     body: [
-      ...(d.due_today > 0.005 ? d.breakdown.map((g) => [`${g.label}${g.km ? ` (${num(g.km)} km)` : ''}`, money(g.amount)]) : []),
-      d.pending < -0.005 ? [bold('Saldo a favor'), bold(money(-d.pending))] : [bold('Total hasta hoy'), bold(money(d.due_today))],
-      ...(d.pending > d.due_today + 0.005 ? [['Con lo que falta de la semana', money(d.pending)]] : []),
+      ['Total alquileres y cargos', money(charges)],
+      ['Menos pagos y descuentos registrados', money(credits)],
+      [bold(balance < -0.005 ? 'SALDO A FAVOR' : 'SALDO PENDIENTE'), bold(money(Math.abs(balance)))],
       ...d.plans.map((p) => [`Plan de pagos (${p.description}): van ${p.charged} de ${p.installments} cuotas`, `${money(p.each)} por día`]),
     ],
-  });
-  // Las garantías no son pagos del alquiler: no van.
-  const rows = r.payments.filter((p) => p.kind === 'pago' || p.kind === 'devolucion').map((p) => ({ at: stampLocal(p.created_at), what: `${PAYMENT_KINDS[p.kind]} · ${p.method}`, amount: p.kind === 'pago' ? p.amount : -p.amount }));
-  const discounts = r.charges.filter((c) => c.kind === 'descuento' || c.kind === 'cubre').map((c) => ({ at: c.date, what: `${c.kind === 'cubre' ? 'Cubre' : 'Descuento'} · ${c.description}`, amount: -c.amount }));
-  const paid = [...rows, ...discounts].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-  table({
-    ...base,
-    startY: doc.lastAutoTable.finalY + 8,
-    columnStyles: { 0: { cellWidth: 30 }, 2: { halign: 'right', cellWidth: 45 } },
-    head: [['Fecha', 'Pagos y descuentos', 'Importe']],
-    body: paid.length ? [...paid.map((p) => [fmtD(p.at), p.what, money(p.amount)]), ['', bold('Total'), bold(money(paid.reduce((a, p) => a + p.amount, 0)))]] : [[{ content: 'Todavía no hay pagos registrados', colSpan: 3 }]],
   });
   return { doc, filename: `resumen-${r.code}-${ymd(new Date())}.pdf` };
 }
