@@ -281,13 +281,22 @@ function drivers(db) {
        WHERE r.source <> 'cubre' AND ((r.status = 'en_curso' AND ${notReceived('r')}) OR r.status IN ('pendiente', 'confirmada')) ORDER BY r.status = 'en_curso' DESC, r.pickup_at`,
     )
     .all();
+  // Pedido de César (24/12): al chofer dado de baja que quedó debiendo hay que poder cobrarle desde la lista.
+  const ended = db.prepare("SELECT id FROM reservations WHERE customer_id = ? AND status = 'finalizada' AND source <> 'cubre' ORDER BY return_at DESC");
+  const owed = (customerId) => {
+    for (const e of ended.all(customerId)) {
+      const pending = R.getReservation(db, e.id).balance.pending;
+      if (pending > 0.005) return { id: e.id, pending };
+    }
+    return null;
+  };
   return db
     .prepare("SELECT id, full_name, doc_number, phone, blocked_reason, paused_reason FROM customers WHERE anonymized_at IS NULL ORDER BY full_name COLLATE NOCASE")
     .all()
     .map((c) => {
       const r = rentals.find((x) => x.customer_id === c.id);
       const live = r && r.status === 'en_curso';
-      return { ...c, rental: r ? { id: r.id, status: r.status, shift: r.shift, vehicle_id: r.vehicle_id, plate: r.plate, pending: live ? R.getReservation(db, r.id).balance.pending : null } : null };
+      return { ...c, rental: r ? { id: r.id, status: r.status, shift: r.shift, vehicle_id: r.vehicle_id, plate: r.plate, pending: live ? R.getReservation(db, r.id).balance.pending : null } : null, owed: r ? null : owed(c.id) };
     });
 }
 

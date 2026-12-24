@@ -51,6 +51,9 @@ test('pasar a un chofer a otro auto: sale del anterior, sigue con su alquiler y 
   const list = T.drivers(f.db);
   const of = (n) => list.find((x) => x.full_name === n).rental;
   assert.deepEqual([of('Ana').plate, of('Ana').shift, of('Beto')], ['AA 2', 'manana', null]);
+  // Beto quedó debiendo: la lista trae su alquiler terminado para poder cobrarle (pedido de César, 24/12).
+  const debe = list.find((x) => x.full_name === 'Beto').owed;
+  assert.deepEqual([debe.id, debe.pending > 0, list.find((x) => x.full_name === 'Ana').owed], [beto, true, null]);
 });
 
 test('pasar a otro turno de otro auto libre cambia el turno; al mismo auto y turno, no', () => {
