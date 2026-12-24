@@ -108,6 +108,7 @@ function view(db, token) {
     pending: r.balance.pending,
     due_today: dueToday(r, now, at),
     breakdown: breakdown(r, now, at),
+    due_periods: r.periods.filter((p) => isDue(p, now, at)).map((p) => p.n), // para el resumen en PDF: las jornadas que ya se deben
     plans: plansOf(r),
     paid_until: paidUntil,
     week: week ? { pct: week.pct, net: week.net, from: week.from } : null,

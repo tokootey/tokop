@@ -48,6 +48,13 @@ test('link de pagos: muestra lo que debe hasta hoy aparte del total de la semana
   assert.ok(r.balance.pending > 100000, 'la semana se carga por adelantado');
   assert.equal(P.dueToday(r, `${today}T19:40`), 100000, 'ayer y hoy');
   assert.equal(P.view(db, P.link(db, id).pay_token).due_today, 100000);
+  // El resumen en PDF (pedido de César, 24/12) lista las jornadas que ya se deben: con los pagos, da ese mismo saldo.
+  R.addPayment(db, id, { amount: 30000, method: 'efectivo' }, 1);
+  const v = P.view(db, P.link(db, id).pay_token);
+  const g = R.getReservation(db, id);
+  const owed = g.periods.filter((p) => v.due_periods.includes(p.n)).reduce((n, p) => n + p.amount, 0) + g.charges.filter((c) => !C.isCredit(c)).reduce((n, c) => n + c.amount, 0);
+  const paid = g.balance.paid - g.charges.filter(C.isCredit).reduce((n, c) => n + c.amount, 0);
+  assert.deepEqual([v.due_periods, owed - paid, v.due_today], [[1, 2], 70000, 70000]);
 });
 
 test('link automático: sale a la hora del turno, una vez por día, con el saldo y el link', async () => {
