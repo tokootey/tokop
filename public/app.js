@@ -5413,8 +5413,8 @@ on(/^\/choferes$/, async (view) => {
     const r = p.rental;
     const live = r && r.status === 'en_curso';
     const car = !r ? '<span class="muted">sin auto</span>' : live ? `${esc(r.plate)} · ${shiftName(r.shift)}` : `<span class="muted">reservado ${esc(r.plate || 'sin auto')}</span>`;
-    const owes = !live ? '' : r.pending > 0.005 ? `debe ${money(r.pending)}` : r.pending < -0.005 ? `${money(-r.pending)} a favor` : 'al día';
-    const name = `${r ? `<a href="#/reservas/${r.id}">${esc(p.full_name)}</a>` : esc(p.full_name)}${p.paused_reason ? `<br><small class="muted">Pausado: ${esc(p.paused_reason)}</small>` : ''}`;
+    const owes = !live ? (p.owed ? `debe ${money(p.owed.pending)}` : '') : r.pending > 0.005 ? `debe ${money(r.pending)}` : r.pending < -0.005 ? `${money(-r.pending)} a favor` : 'al día';
+    const name = `${r || p.owed ? `<a href="#/reservas/${(r || p.owed).id}">${esc(p.full_name)}</a>` : esc(p.full_name)}${p.paused_reason ? `<br><small class="muted">Pausado: ${esc(p.paused_reason)}</small>` : ''}`;
     const pause = `<button type="button" data-pause="${p.id}">${p.paused_reason ? 'Reanudar chofer' : 'Pausar chofer'}</button>`;
     const menu = [
       live ? `<button type="button" data-go="#/reservas/${r.id}?accion=pay">Cobrar</button>` : '',
@@ -5425,7 +5425,7 @@ on(/^\/choferes$/, async (view) => {
       pause,
       '<button type="button" class="danger" data-do="drop">Dar de baja</button>',
     ].join('');
-    const act = isContable() ? '' : r ? `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(p.full_name)}">⋯</summary><div class="menu-list" data-rental="${p.id}">${menu}</div></details>` : `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(p.full_name)}">⋯</summary><div class="menu-list">${p.blocked_reason || p.paused_reason ? '' : `<button type="button" data-assign="${p.id}">Asignar auto</button>`}${pause}</div></details>`;
+    const act = isContable() ? '' : r ? `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(p.full_name)}">⋯</summary><div class="menu-list" data-rental="${p.id}">${menu}</div></details>` : `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(p.full_name)}">⋯</summary><div class="menu-list">${p.owed ? `<button type="button" data-go="#/reservas/${p.owed.id}?accion=pay">Cobrar</button><button type="button" data-go="#/reservas/${p.owed.id}">Ver alquiler</button>` : ''}${p.blocked_reason || p.paused_reason ? '' : `<button type="button" data-assign="${p.id}">Asignar auto</button>`}${pause}</div></details>`;
     return `<tr data-kind="${p.paused_reason ? 'pausados' : live ? 'activos' : r ? 'reservados' : 'baja'}" data-name="${esc(`${p.full_name} ${p.doc_number || ''} ${r ? r.plate || '' : ''}`.toLowerCase())}"><td>${name}</td><td>${car}</td><td>${owes}</td><td style="text-align:right">${act}</td></tr>`;
   };
   const sorted = [...people].sort((a, b) => (b.rental?.status === 'en_curso') - (a.rental?.status === 'en_curso'));
