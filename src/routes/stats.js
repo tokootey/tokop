@@ -160,7 +160,7 @@ function computeStats(db, query = {}) {
     .map((v) => {
       const shop_cost = shopCost.get(v.id, from, to).cost;
       const expenses = vehicleExpenses.get(v.id, from, to).n;
-      return { ...v, shop_cost, expenses, net: v.collected - shop_cost - expenses, occupancy: Math.min(100, Math.round((v.days / periodDays) * 100)) };
+      return { ...v, shop_cost, expenses, costs: shop_cost + expenses, net: v.collected - shop_cost - expenses, occupancy: Math.min(100, Math.round((v.days / periodDays) * 100)) };
     })
     .sort((a, b) => b.net - a.net || a.plate.localeCompare(b.plate));
 

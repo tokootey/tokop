@@ -68,6 +68,8 @@ function getReservation(db, id) {
     )
     .all(r.id);
   Object.assign(r, choferes.rentalExtras(db, r));
+  // Reservada sin entregar: los días que abarca, para verlos antes de que empiece a cobrar.
+  r.planned_periods = r.status === 'confirmada' && !r.periods.length && choferes.isChoferes(getSettings(db)) ? choferes.planPeriods(db, r, r.pickup_at) : [];
   r.balance = balance(r);
   r.discount_offers = choferes.discountOffers(db, r);
   r.log = db
@@ -1100,15 +1102,15 @@ function chargeDeposit(db, id, input, userId) {
 }
 
 /** Anula un movimiento mal cargado (ajuste payment_tools; quién puede, lo decide la ruta): sale de payments y queda en payments_voided con el motivo. */
-function voidPayment(db, id, paymentId, input, userId) {
-  if (!paymentTools(db)) fail(403, 'Esta agencia no tiene activado anular movimientos');
+function voidPayment(db, id, paymentId, input, userId, anyDay = false) {
+  if (!paymentTools(db) && !anyDay) fail(403, 'Esta agencia no tiene activado anular movimientos');
   const p = db.prepare('SELECT * FROM payments WHERE id = ? AND reservation_id = ?').get(Number(paymentId), Number(id));
   if (!p) fail(404, 'Movimiento inexistente');
   const reason = String((input && input.reason) || '').trim().slice(0, 300);
   if (!reason) fail(400, 'Escribí el motivo de la anulación');
   // El cierre de caja no queda guardado: anular un movimiento viejo cambiaría una caja ya impresa. Los de otros días se corrigen con un movimiento contrario.
   const day = fmtLocal(toAgency(new Date(`${String(p.loaded_at || p.created_at).replace(' ', 'T')}Z`))).slice(0, 10);
-  if (day !== nowLocal().slice(0, 10)) fail(409, 'Sólo se anulan movimientos de hoy. Los de días anteriores se corrigen con un movimiento contrario (por ejemplo, una devolución de dinero).');
+  if (!anyDay && day !== nowLocal().slice(0, 10)) fail(409, 'Sólo se anulan movimientos de hoy. Los de días anteriores se corrigen con un movimiento contrario (por ejemplo, una devolución de dinero).');
   // Lo que anotó el banco no se anula: al consultar el link, el cobro volvería a entrar (neopayment.js).
   if (/^neopayment /.test(p.reference || '')) fail(409, 'Ese cobro lo anotó el banco: no se anula desde acá');
   // Un descuento de la garantía son dos movimientos gemelos (baja la garantía y entra como pago): se anulan juntos. El cargo, si se había sumado, queda en la reserva.

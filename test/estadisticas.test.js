@@ -86,6 +86,8 @@ test('estadísticas: demanda por categoría y por auto, seguros y daños; solo a
   assert.equal(T.to_collect, Math.max(0, T.revenue - T.collected));
   assert.equal(T.net, T.collected - T.shop_cost);
   assert.ok(T.shop_cost > 0, 'el service de ejemplo es un costo');
+  // La columna de cada auto muestra todo lo que se le resta: taller y gastos.
+  assert.ok(s.data.vehicles.every((x) => x.costs === x.shop_cost + x.expenses && x.net === x.collected - x.costs));
   const nets = s.data.vehicles.map((x) => x.net);
   assert.deepEqual(nets, [...nets].sort((a, b) => b - a), 'los autos van del que más deja al que menos');
   const c = s.data.categories.find((x) => x.code === 'C');

@@ -166,7 +166,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   });
 
   router.put('/reservations/:id', (req, res) => res.json(R.updateReservation(db, req.params.id, req.body, req.user.id)));
-  router.post('/reservations/:id/status', (req, res) => res.json(R.changeStatus(db, req.params.id, req.body.status, req.user.id, req.body.reason)));
+  router.post('/reservations/:id/status', (req, res, next) => (req.body.status === 'cancelada' && getSettings(db).admin_deletes === '1' ? requireAdmin(req, res, next) : next()), (req, res) => res.json(R.changeStatus(db, req.params.id, req.body.status, req.user.id, req.body.reason)));
   // Cuánto se devolvería si se cancela ahora (para mostrarlo antes de confirmar la cancelación).
   router.get('/reservations/:id/refund', (req, res) => {
     const r = R.getReservation(db, req.params.id);
@@ -231,7 +231,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   // Link de pagos del chofer: sube sus comprobantes y la agencia los confirma desde Hoy.
   router.post('/reservations/:id/pay-proof-link', (req, res) => res.json(payproofs.link(db, req.params.id)));
   // Lo mismo que ve el chofer en su link: para el resumen en PDF y para subir un comprobante por él.
-  router.get('/reservations/:id/pay-status', (req, res) => res.json(payproofs.view(db, payproofs.link(db, req.params.id).pay_token)));
+  router.get('/reservations/:id/pay-status', (req, res) => res.json(payproofs.status(db, req.params.id)));
   router.post('/pay-proofs/:id/confirm', (req, res) => {
     const r = payproofs.confirm(db, req.params.id, req.body || {}, req.user.id);
     const p = db.prepare('SELECT amount FROM pay_proofs WHERE id = ?').get(Number(req.params.id));
@@ -284,7 +284,10 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   // Ajuste payment_tools: descontar un cargo de la garantía retenida y anular un movimiento del día (esto último, sólo administradores, o también el operador con staff_void).
   router.post('/reservations/:id/deposit-charge', (req, res) => res.json(R.chargeDeposit(db, req.params.id, req.body || {}, req.user.id)));
   const canVoid = (req, res, next) => (req.user && req.user.role === 'operador' && getSettings(db).staff_void === '1' ? next() : requireAdmin(req, res, next));
-  router.post('/reservations/:id/payments/:payment/void', canVoid, (req, res) => res.json(R.voidPayment(db, req.params.id, req.params.payment, req.body || {}, req.user.id)));
+  router.post('/reservations/:id/payments/:payment/void', canVoid, (req, res) =>
+    // Ajuste void_any_day: el administrador anula también los de días anteriores.
+    res.json(R.voidPayment(db, req.params.id, req.params.payment, req.body || {}, req.user.id, req.user.role === 'admin' && getSettings(db).void_any_day === '1')),
+  );
 
   // Choferes: multas u otros cargos a cuenta del chofer, y lectura de km (cobra los km extra del período).
   const rentalOf = (id) => {

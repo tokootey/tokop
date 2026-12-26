@@ -202,7 +202,9 @@ function fileRoutes(db, uploadsDir) {
     sendStored(res, path.join(uploadsDir, f.path), f);
   });
 
-  router.delete('/files/:id', (req, res) => {
+  // Ajuste admin_deletes: borrar fotos y documentos es sólo del administrador.
+  const canDelete = (req, res, next) => (getSettings(db).admin_deletes === '1' ? requireAdmin(req, res, next) : next());
+  router.delete('/files/:id', canDelete, (req, res) => {
     const f = db.prepare('SELECT * FROM reservation_files WHERE id = ?').get(Number(req.params.id));
     if (!f) fail(404, 'Archivo inexistente');
     db.prepare('DELETE FROM reservation_files WHERE id = ?').run(f.id);
@@ -243,7 +245,7 @@ function fileRoutes(db, uploadsDir) {
     sendStored(res, path.join(uploadsDir, f.path), f);
   });
 
-  router.delete('/documents/:id', (req, res) => {
+  router.delete('/documents/:id', canDelete, (req, res) => {
     const f = docOf(req.params.id);
     if (!f) fail(404, 'Archivo inexistente');
     db.prepare('DELETE FROM customer_files WHERE id = ?').run(f.id);
@@ -279,7 +281,7 @@ function fileRoutes(db, uploadsDir) {
     sendStored(res, path.join(uploadsDir, f.path), f);
   });
 
-  router.delete('/vehicle-documents/:id', (req, res) => {
+  router.delete('/vehicle-documents/:id', canDelete, (req, res) => {
     const f = paperOf(req.params.id);
     db.prepare('DELETE FROM vehicle_files WHERE id = ?').run(f.id);
     fs.rmSync(path.join(uploadsDir, f.path), { force: true });
@@ -297,7 +299,7 @@ function fileRoutes(db, uploadsDir) {
       if (!['image/jpeg', 'image/png', 'image/webp'].includes(mime)) fail(415, 'Subí una foto JPG, PNG o WEBP'); // las que muestra cualquier navegador
       res.status(201).json({ photo: setCatalogPhoto(db, uploadsDir, table, r, mime, req.body) });
     });
-    router.delete(`/${table}/:id/photo`, ...guard, (req, res) => {
+    router.delete(`/${table}/:id/photo`, ...guard, canDelete, (req, res) => {
       setCatalogPhoto(db, uploadsDir, table, row(req.params.id));
       res.status(204).end();
     });
