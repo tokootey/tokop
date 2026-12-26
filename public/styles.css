@@ -124,6 +124,7 @@ small { font-size: 12px; }
 dl.info { display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 8px 16px; margin: 0; }
 dl.info dt { color: var(--muted); }
 dl.info dd { margin: 0; overflow-wrap: anywhere; }
+dl.info dd svg { width: 16px; height: 16px; fill: none; stroke: var(--ok, #12965c); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px; margin-right: 4px; }
 .timeline { list-style: none; margin: 0; padding: 0 0 0 14px; border-left: 2px solid var(--border); display: flex; flex-direction: column; gap: 12px; }
 .timeline li { position: relative; }
 .timeline li::before { content: ''; position: absolute; left: -20px; top: 5px; width: 10px; height: 10px; border-radius: 50%; background: #fff; border: 2px solid var(--primary); }
