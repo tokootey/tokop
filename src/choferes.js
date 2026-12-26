@@ -183,19 +183,26 @@ function carRate(db, vehicleId, period, holidays) {
   };
 }
 
-function openPeriods(db, r, outAt) {
+/** Los períodos que abre la entrega; también se muestran antes, en la reserva sin entregar. */
+function planPeriods(db, r, outAt) {
   const settings = getSettings(db);
   const period = rentalPeriod(db, r, settings);
   const n = periodsBetween(r.pickup_at, r.return_at, period);
   const car = rentalRate(db, r, period, settings);
   const amount = round2(r.total / n);
-  const ins = db.prepare('INSERT INTO rental_periods (reservation_id, n, start_at, end_at, amount) VALUES (?, ?, ?, ?, ?)');
+  const list = [];
   let start = outAt;
   for (let i = 1; i <= n; i++) {
     const end = addPeriod(start, period);
-    ins.run(r.id, i, start, end, car ? car(start) : amount);
+    list.push({ n: i, start_at: start, end_at: end, amount: car ? car(start) : amount });
     start = end;
   }
+  return list;
+}
+
+function openPeriods(db, r, outAt) {
+  const ins = db.prepare('INSERT INTO rental_periods (reservation_id, n, start_at, end_at, amount) VALUES (?, ?, ?, ?, ?)');
+  for (const p of planPeriods(db, r, outAt)) ins.run(r.id, p.n, p.start_at, p.end_at, p.amount);
   syncReservation(db, r.id);
 }
 
@@ -622,4 +629,4 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
   return { owing, license_expired, rest_days, service_due: serviceDue(db, branch) };
 }
 
-module.exports = { coverRef, firstPeriod, isCredit, syncReservation, chargeClock, PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, openPeriods, renew, renewDue, restart, kmReading, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, dashboardChoferes, serviceDue };
+module.exports = { coverRef, firstPeriod, isCredit, syncReservation, chargeClock, PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, planPeriods, openPeriods, renew, renewDue, restart, kmReading, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, dashboardChoferes, serviceDue };

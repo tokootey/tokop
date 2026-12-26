@@ -4766,7 +4766,10 @@ async function openVehiclePapers(v) {
 
 const FUEL_OPTS = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, n === 8 ? '8/8 (lleno)' : n === 0 ? '0/8 (vacío)' : `${n}/8`]);
 // Se anulan sólo movimientos de hoy, y no los que anotó el banco (el servidor lo vuelve a controlar).
-const canVoid = (p) => (isAdmin() || (settingOn('staff_void') && state.user?.role === 'operador')) && payToolsOn() && stampLocal(p.loaded_at || p.created_at).slice(0, 10) === localISO(new Date()).slice(0, 10) && !/^neopayment /.test(p.reference || '');
+const canVoid = (p) =>
+  ((isAdmin() && settingOn('void_any_day')) ||
+    ((isAdmin() || (settingOn('staff_void') && state.user?.role === 'operador')) && payToolsOn() && stampLocal(p.loaded_at || p.created_at).slice(0, 10) === localISO(new Date()).slice(0, 10))) &&
+  !/^neopayment /.test(p.reference || '');
 const PAYMENT_KINDS = { pago: 'Pago', devolucion: 'Devolución de dinero', garantia: 'Garantía (depósito)', devolucion_garantia: 'Devolución de garantía', recargo: 'Recargo PayPal' };
 
 /**
@@ -4776,15 +4779,17 @@ const PAYMENT_KINDS = { pago: 'Pago', devolucion: 'Devolución de dinero', garan
 /** Choferes: los períodos del alquiler (se renuevan solos), el recargo por atraso y las multas y cargos. */
 function rentalCardHtml(r) {
   const open = r.status === 'en_curso';
-  if (!r.periods.length && !r.charges.length && !(choferesMode() && open)) return '';
+  const planned = r.planned_periods || [];
+  if (!r.periods.length && !r.charges.length && !planned.length && !(choferesMode() && open)) return '';
+  const rows = r.periods.length ? r.periods : planned;
   const kindLabel = { multa: 'Multa', otro: 'Cargo', km: '', descuento: 'Descuento', cubre: 'Cubre', cuota: '' };
   const plans = (r.plans || []).filter((p) => !p.cancelled_at && p.charged < p.installments);
   const km = r.shift_km;
   return `<div class="card"><h2>Alquiler por ${periodWord(1)}</h2>
     ${termsText(r) ? `<p><b>${esc(termsText(r))}</b></p>` : ''}
     ${
-      r.periods.length
-        ? `<div class="table-scroll"><table class="mini"><thead><tr><th>#</th><th>Desde</th><th>Hasta</th><th class="right">Importe</th></tr></thead><tbody>${r.periods
+      rows.length
+        ? `${r.periods.length ? '' : `<p class="muted">Días que abarca la reserva. Se empiezan a cobrar cuando toques "Entregar vehículo".</p>`}<div class="table-scroll"><table class="mini"><thead><tr><th>#</th><th>Desde</th><th>Hasta</th><th class="right">Importe</th></tr></thead><tbody>${rows
             .map((p) => `<tr><td>${p.n}</td><td class="nowrap">${fmtDT(p.start_at)}</td><td class="nowrap">${fmtDT(p.end_at)}</td><td class="right">${p.amount > 0 ? money(p.amount) : `Día libre · ${money(0)}`}</td></tr>`)
             .join('')}</tbody></table></div>
     ${open ? `<p class="muted">Alquiler por tiempo indeterminado: se suma un ${periodWord(1)} más solo, cobrado por adelantado, hasta que registres la devolución.</p>` : ''}`
@@ -7120,6 +7125,8 @@ on(/^\/config$/, async (view) => {
       { name: 'rent_period', label: 'Se cobra por adelantado y se renueva cada', type: 'select', required: true, options: [['dia', 'Día'], ['semana', 'Semana'], ['mes', 'Mes']], when: () => choferesMode() },
       { name: 'late_fee_per_day', label: 'Recargo por cada día de atraso en el pago', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
       { name: 'late_grace_days', label: 'Días de tolerancia antes del recargo', type: 'number', attrs: 'min="0"', when: () => choferesMode() },
+      { name: 'void_any_day', label: 'Anular pagos de cualquier día (sólo el administrador; se pide el motivo y queda quién lo anuló)', type: 'checkbox', full: true, when: () => choferesMode() },
+      { name: 'admin_deletes', label: 'Sólo el administrador borra fotos y documentos y cancela reservas', type: 'checkbox', full: true, when: () => choferesMode() },
       { name: 'quick_delivery', label: 'Entregar sin pedir datos del cliente ni licencia, y entregar y recibir el auto sin fotos obligatorias', type: 'checkbox', full: true, when: () => choferesMode() },
       { name: 'shift_board', label: 'Calendario de asignaciones: quién tiene cada auto de día y de noche, con cambio de horario, cubres y bajas', type: 'checkbox', full: true, when: payModes },
       { name: 'cover_rate', label: 'Lo que paga por día un cubre (0 = sin cubres)', type: 'number', attrs: 'min="0"', when: payModes },

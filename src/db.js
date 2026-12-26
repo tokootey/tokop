@@ -610,6 +610,8 @@ const DEFAULT_SETTINGS = {
   shift_board: '0', // choferes por turnos, '1': el calendario muestra quién tiene cada auto de día y de noche, y desde ahí se asigna, se cambia de turno, se pone un cubre y se da de baja (turnos.js)
   cover_rate: '0', // lo que paga por día un chofer que cubre a otro (0 = sin cubres); el titular paga la diferencia
   cover_weekend_rate: '0', // lo mismo, de viernes a domingo (0 = igual que los demás días)
+  void_any_day: '0', // '1': el administrador anula pagos de cualquier día (pedido de César, 25/12); el operador, si puede, sólo los de hoy
+  admin_deletes: '0', // '1': sólo el administrador borra fotos y documentos y cancela reservas
   quick_delivery: '0', // modo choferes, '1': el auto se entrega sin pedir datos del cliente ni licencia, y se entrega y recibe sin fotos obligatorias
   cash_day_discount_pct: '0', // cobrando por día: descuento (%) al chofer que paga el día en efectivo
   week_ahead_discount_pct: '0', // cobrando por día: descuento (%) al que paga 7 días por adelantado, con cualquier medio
