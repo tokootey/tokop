@@ -4859,6 +4859,13 @@ function choferesCards(c) {
           `<div class="dayrow"><span class="plate">${esc(p.vehicle_plate || '')}</span><div><a href="#/reservas/${p.reservation_id}"><b>${esc(p.customer_name)}</b></a><small>${esc(p.method)} · ${fmtDT(p.created_at)}</small></div><div><small>Pagó</small><b>${money(p.amount)}</b></div><div class="actions">${p.file_id ? `<a class="btn small" href="/api/files/${p.file_id}" target="_blank" rel="noopener">Ver comprobante</a>` : ''}<button class="btn small ok" type="button" data-proof-ok="${p.id}" data-amount="${p.amount}" data-who="${esc(p.customer_name)}">Confirmar</button><button class="btn small danger" type="button" data-proof-no="${p.id}">Rechazar</button></div></div>`,
       ),
     ),
+    // Arriba de los que deben (lista larga): es el aviso para ponerles un cubre (pedido de Fede, 26/12).
+    card(
+      'Turnos libres por franco',
+      (c.rest_days || []).map(
+        (r) => `<div class="dayrow"><span class="plate">${esc(r.vehicle_plate || '')}</span><div><a href="#/reservas/${r.id}"><b>${esc(r.customer_name)}</b></a><small>franco${r.shift ? ` · turno ${SHIFT_LABEL[r.shift]}` : ''}</small></div><div><small>Queda libre</small><b>${r.when}</b></div></div>`,
+      ),
+    ),
     over.length
       ? `<div class="notice error"><b>${over.length === 1 ? '1 chofer debe' : `${over.length} choferes deben`} más de 3 ${periodWord(2)}:</b> ${over
           .map((r) => `<a href="#/reservas/${r.id}">${esc(r.customer_name)}</a> (${num(r.days_owed)})`)
@@ -4876,12 +4883,6 @@ function choferesCards(c) {
     card(
       'Licencia vencida',
       c.license_expired.map((r) => `<div class="dayrow"><div><a href="#/reservas/${r.id}"><b>${esc(r.customer_name)}</b></a></div><div><small>Venció</small><b class="error">${fmtD(r.license_expiry)}</b></div></div>`),
-    ),
-    card(
-      'Turnos libres por franco',
-      (c.rest_days || []).map(
-        (r) => `<div class="dayrow"><span class="plate">${esc(r.vehicle_plate || '')}</span><div><a href="#/reservas/${r.id}"><b>${esc(r.customer_name)}</b></a><small>franco${r.shift ? ` · turno ${SHIFT_LABEL[r.shift]}` : ''}</small></div><div><small>Queda libre</small><b>${r.when}</b></div></div>`,
-      ),
     ),
     card(
       'Les toca service',
