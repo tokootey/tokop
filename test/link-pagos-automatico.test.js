@@ -57,6 +57,16 @@ test('link de pagos: muestra lo que debe hasta hoy aparte del total de la semana
   assert.deepEqual([v.due_periods, owed - paid, v.due_today], [[1, 2], 70000, 70000]);
 });
 
+test('resumen en PDF: con el alquiler terminado la agencia sigue viendo la cuenta, y el link del chofer se apaga', () => {
+  const { db, id } = setup();
+  const token = P.link(db, id).pay_token;
+  R.checkin(db, id, { in_km: 50100, in_fuel: 8 }, 1);
+  assert.equal(R.getReservation(db, id).status, 'finalizada');
+  const v = P.status(db, id);
+  assert.ok(v.due_periods.length > 0 && v.pending === R.getReservation(db, id).balance.pending);
+  assert.throws(() => P.view(db, token), /ya no está disponible/);
+});
+
 test('link automático: sale a la hora del turno, una vez por día, con el saldo y el link', async () => {
   const { db, id } = setup();
   const wa = fakeCallbell();

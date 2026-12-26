@@ -84,8 +84,17 @@ const proofsOf = (db, id) =>
   db.prepare('SELECT id, amount, method, status, reason, created_at, decided_at FROM pay_proofs WHERE reservation_id = ? ORDER BY id DESC LIMIT 10').all(id);
 
 /** Lo que ve el chofer. */
-function view(db, token) {
-  const r = reservationOf(db, token);
+const view = (db, token) => viewOf(db, reservationOf(db, token));
+
+/** Lo mismo para la agencia, también con el alquiler terminado: de ahí sale el resumen en PDF (pedido de César, 25/12). */
+function status(db, id) {
+  const r = R.getReservation(db, id);
+  if (!r) fail(404, 'Reserva inexistente');
+  if (!choferes.isChoferes(getSettings(db))) fail(409, 'El resumen de pagos es para alquileres a choferes');
+  return viewOf(db, r);
+}
+
+function viewOf(db, r) {
   const s = getSettings(db);
   const now = nowLocal();
   const at = choferes.chargeClock(s, now);
@@ -181,4 +190,4 @@ function reject(db, id, input, userId) {
   return { ok: true };
 }
 
-module.exports = { MAX_PENDING, dueToday, breakdown, plansOf, link, view, uploadTarget, addProof, pending, confirm, reject };
+module.exports = { MAX_PENDING, dueToday, breakdown, plansOf, link, view, status, uploadTarget, addProof, pending, confirm, reject };

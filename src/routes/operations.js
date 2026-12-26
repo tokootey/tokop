@@ -231,7 +231,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   // Link de pagos del chofer: sube sus comprobantes y la agencia los confirma desde Hoy.
   router.post('/reservations/:id/pay-proof-link', (req, res) => res.json(payproofs.link(db, req.params.id)));
   // Lo mismo que ve el chofer en su link: para el resumen en PDF y para subir un comprobante por él.
-  router.get('/reservations/:id/pay-status', (req, res) => res.json(payproofs.view(db, payproofs.link(db, req.params.id).pay_token)));
+  router.get('/reservations/:id/pay-status', (req, res) => res.json(payproofs.status(db, req.params.id)));
   router.post('/pay-proofs/:id/confirm', (req, res) => {
     const r = payproofs.confirm(db, req.params.id, req.body || {}, req.user.id);
     const p = db.prepare('SELECT amount FROM pay_proofs WHERE id = ?').get(Number(req.params.id));

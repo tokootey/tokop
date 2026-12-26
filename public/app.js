@@ -4820,7 +4820,8 @@ function rentalCardHtml(r) {
       ${isAdmin() && r.periods.length && !(r.contract && r.contract.closed_at) ? '<button class="btn small" type="button" data-act="freeDays">Descontar días</button>' : ''}
       ${open ? '<button class="btn small" type="button" data-act="km">Registrar km</button>' : ''}
       ${open ? '<button class="btn small" type="button" data-act="payProofs">Link de pagos del chofer</button>' : ''}
-      ${open && choferesMode() ? '<button class="btn small" type="button" data-act="uploadProof">Subir comprobante</button><button class="btn small" type="button" data-act="statement">Resumen en PDF</button>' : ''}
+      ${open && choferesMode() ? '<button class="btn small" type="button" data-act="uploadProof">Subir comprobante</button>' : ''}
+      ${(open || r.status === 'finalizada') && choferesMode() ? '<button class="btn small" type="button" data-act="statement">Resumen en PDF</button>' : ''}
       ${open && isAdmin() && r.periods.length ? '<button class="btn small" type="button" data-act="start">Corregir inicio</button>' : ''}
     </div></div>`;
 }
@@ -7531,7 +7532,7 @@ async function statsView(view, url, { owner = false } = {}) {
         (v) => `<tr><td><span class="plate">${esc(v.plate)}</span> ${esc([v.brand, v.model].filter(Boolean).join(' '))} <small class="muted">${esc(v.category_code)}</small></td>
           <td class="right">${num(v.rentals)}</td><td class="right">${num(v.days)}</td>
           <td class="right"><span class="occ ${v.occupancy >= 60 ? 'hi' : v.occupancy >= 25 ? 'mid' : 'lo'}">${v.occupancy} %</span></td>
-          <td class="right nowrap">${moneyRound(v.collected)}</td><td class="right nowrap">${v.shop_cost ? moneyRound(v.shop_cost) : '—'}</td>
+          <td class="right nowrap">${moneyRound(v.collected)}</td><td class="right nowrap">${v.costs ? moneyRound(v.costs) : '—'}</td>
           <td class="right nowrap"><b class="${v.net < 0 ? 'neg-text' : ''}">${moneyRound(v.net)}</b></td></tr>`,
       )
       .join('');
@@ -7560,7 +7561,7 @@ const VEHICLE_COLS = [
   ['days', 'Días'],
   ['occupancy', 'Ocupación'],
   ['collected', 'Cobrado'],
-  ['shop_cost', 'Taller'],
+  ['costs', 'Taller y gastos'],
   ['net', 'Resultado'],
 ];
 
