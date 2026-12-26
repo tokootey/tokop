@@ -1420,9 +1420,9 @@ function buildStatementPdf(r, d) {
     return y + 3;
   };
   const shift = r.shift ? `turno ${SHIFT_TITLE[r.shift][0].toLowerCase()}` : '';
-  const due = r.periods.filter((p) => d.due_periods.includes(p.n));
+  const due = r.periods.length ? r.periods.filter((p) => d.due_periods.includes(p.n)) : r.cover_days || []; // el cubre debe todas sus jornadas
   const owed = [
-    ...due.map((p) => ({ at: p.start_at, when: `${dm(p.start_at)} al ${dm(p.end_at)}`, what: p.amount > 0 ? ['Alquiler', shift].filter(Boolean).join(' ') : 'Día libre', amount: p.amount })),
+    ...due.map((p) => ({ at: p.start_at, when: `${dm(p.start_at)} al ${dm(p.end_at)}`, what: p.amount > 0 ? [r.periods.length ? 'Alquiler' : 'Cubre', shift].filter(Boolean).join(' ') : 'Día libre', amount: p.amount })),
     // Las garantías no son parte del alquiler, y los descuentos van con los pagos.
     ...r.charges.filter((c) => c.kind !== 'descuento' && c.kind !== 'cubre').map((c) => ({ at: c.date || '', when: c.date ? dm(c.date) : '', what: `${c.description || 'Cargo'}${c.km ? ` (${num(c.km)} km)` : ''}`, amount: c.amount })),
     ...(r.late_fee && r.late_fee.total ? [{ at: '9', when: dm(ymd(new Date())), what: 'Recargo por atraso', amount: r.late_fee.total }] : []),
@@ -3699,6 +3699,19 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           reload();
         },
       ),
+    restDay: () =>
+      openModal(
+        'Cambiar día libre',
+        `<p class="muted">Vale para los días que todavía no se sumaron a la cuenta. Los que ya están cargados quedan como están.</p>${formHtml(
+          [{ name: 'rest_weekday', label: 'Día libre (no se cobra)', type: 'select', full: true, options: [['', 'Ninguno'], ...REST_DAYS] }],
+          { rest_weekday: r.rest_weekday ?? '' },
+        )}`,
+        async (d) => {
+          await PUT(`/reservations/${r.id}/rest-day`, { rest_weekday: d.rest_weekday });
+          toast('Día libre cambiado');
+          reload();
+        },
+      ),
     print: () => printContract(r),
     voucher: () => sendVoucher(r),
     sign: async () => {
@@ -4274,6 +4287,7 @@ const LOG_LABEL = {
   turno_cambiado: 'Pasó a otro turno',
   cubre_asignado: 'Cubre asignado',
   cubre_terminado: 'Cubre terminado',
+  dia_libre_cambiado: 'Día libre cambiado',
   extendida: 'Alquiler extendido',
   lugares_cambiados: 'Lugar de retiro o devolución cambiado',
   nota: 'Nota',
@@ -4583,9 +4597,9 @@ function wireFiles(view, r, reload) {
         `${f.mime.startsWith('image/') ? `<img src="${url}" alt="${esc(f.name)}" style="width:100%;border-radius:8px"/>` : f.mime.startsWith('video/') ? `<video src="${url}" controls playsinline style="width:100%;border-radius:8px"></video>` : '<p>Documento PDF.</p>'}
          <p class="muted">Subido el ${fmtDT(stampLocal(f.created_at))}${f.user_name ? ` por ${esc(f.user_name)}` : ''}.</p>
          <div class="actions"><a class="btn" href="${url}" target="_blank" rel="noopener">Abrir en otra pestaña</a>
-         <button class="btn danger" type="button" id="file-del">Borrar</button></div>`,
+         ${f.shared ? '' : '<button class="btn danger" type="button" id="file-del">Borrar</button>'}</div>${f.shared ? '<p class="muted">Foto del cambio de turno, guardada en el alquiler del chofer titular.</p>' : ''}`,
       );
-      $('#file-del').addEventListener('click', async () => {
+      $('#file-del')?.addEventListener('click', async () => {
         if (!(await confirmModal({ title: 'Borrar archivo', text: 'La foto o el documento se borra de la reserva.', ok: 'Borrar', danger: true }))) return;
         await run(() => DEL(`/files/${f.id}`), 'Archivo borrado');
         closeModal();
@@ -4779,9 +4793,10 @@ const PAYMENT_KINDS = { pago: 'Pago', devolucion: 'Devolución de dinero', garan
 /** Choferes: los períodos del alquiler (se renuevan solos), el recargo por atraso y las multas y cargos. */
 function rentalCardHtml(r) {
   const open = r.status === 'en_curso';
+  const cover = r.cover_days || []; // cubre: no tiene períodos, se muestran sus jornadas
   const planned = r.planned_periods || [];
-  if (!r.periods.length && !r.charges.length && !planned.length && !(choferesMode() && open)) return '';
-  const rows = r.periods.length ? r.periods : planned;
+  if (!r.periods.length && !r.charges.length && !planned.length && !cover.length && !(choferesMode() && open)) return '';
+  const rows = r.periods.length ? r.periods : planned.length ? planned : cover;
   const kindLabel = { multa: 'Multa', otro: 'Cargo', km: '', descuento: 'Descuento', cubre: 'Cubre', cuota: '' };
   const plans = (r.plans || []).filter((p) => !p.cancelled_at && p.charged < p.installments);
   const km = r.shift_km;
@@ -4789,7 +4804,7 @@ function rentalCardHtml(r) {
     ${termsText(r) ? `<p><b>${esc(termsText(r))}</b></p>` : ''}
     ${
       rows.length
-        ? `${r.periods.length ? '' : `<p class="muted">Días que abarca la reserva. Se empiezan a cobrar cuando toques "Entregar vehículo".</p>`}<div class="table-scroll"><table class="mini"><thead><tr><th>#</th><th>Desde</th><th>Hasta</th><th class="right">Importe</th></tr></thead><tbody>${rows
+        ? `${r.periods.length || !planned.length ? '' : `<p class="muted">Días que abarca la reserva. Se empiezan a cobrar cuando toques "Entregar vehículo".</p>`}<div class="table-scroll"><table class="mini"><thead><tr><th>#</th><th>Desde</th><th>Hasta</th><th class="right">Importe</th></tr></thead><tbody>${rows
             .map((p) => `<tr><td>${p.n}</td><td class="nowrap">${fmtDT(p.start_at)}</td><td class="nowrap">${fmtDT(p.end_at)}</td><td class="right">${p.amount > 0 ? money(p.amount) : `Día libre · ${money(0)}`}</td></tr>`)
             .join('')}</tbody></table></div>
     ${open ? `<p class="muted">Alquiler por tiempo indeterminado: se suma un ${periodWord(1)} más solo, cobrado por adelantado, hasta que registres la devolución.</p>` : ''}`
@@ -4827,6 +4842,7 @@ function rentalCardHtml(r) {
       ${open ? '<button class="btn small" type="button" data-act="payProofs">Link de pagos del chofer</button>' : ''}
       ${open && choferesMode() ? '<button class="btn small" type="button" data-act="uploadProof">Subir comprobante</button>' : ''}
       ${(open || r.status === 'finalizada') && choferesMode() ? '<button class="btn small" type="button" data-act="statement">Resumen en PDF</button>' : ''}
+      ${open && payModes() && r.periods.length ? '<button class="btn small" type="button" data-act="restDay">Cambiar día libre</button>' : ''}
       ${open && isAdmin() && r.periods.length ? '<button class="btn small" type="button" data-act="start">Corregir inicio</button>' : ''}
     </div></div>`;
 }

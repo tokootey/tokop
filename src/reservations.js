@@ -70,6 +70,20 @@ function getReservation(db, id) {
   Object.assign(r, choferes.rentalExtras(db, r));
   // Reservada sin entregar: los días que abarca, para verlos antes de que empiece a cobrar.
   r.planned_periods = r.status === 'confirmada' && !r.periods.length && choferes.isChoferes(getSettings(db)) ? choferes.planPeriods(db, r, r.pickup_at) : [];
+  if (r.source === 'cubre' && r.status === 'finalizada' && !r.periods.length) {
+    // Cubre: sus jornadas, y las fotos de los cambios de turno de ese auto mientras lo manejó (están en el alquiler del titular).
+    // shortcut: busca por el auto que tiene hoy la reserva del titular; si después lo cambiaron de auto, esas fotos no salen acá.
+    r.cover_days = require('./turnos').coverDays(getSettings(db), r); // acá adentro: turnos.js ya requiere este archivo
+    const until = fmtLocal(new Date(parseLocal(r.return_at).getTime() + 3 * 3600000)).replace('T', ' ');
+    const shared = db
+      .prepare(
+        `SELECT f.id, f.stage, f.name, f.mime, f.size, f.created_at, u.name AS user_name, 1 AS shared
+         FROM reservation_files f JOIN reservations x ON x.id = f.reservation_id LEFT JOIN users u ON u.id = f.created_by
+         WHERE x.vehicle_id = ? AND f.reservation_id <> ? AND f.stage = 'turno' AND f.created_at >= ? AND f.created_at <= ? GROUP BY f.path ORDER BY f.id`,
+      )
+      .all(r.vehicle_id, r.id, r.pickup_at.replace('T', ' '), until);
+    r.files.push(...shared);
+  }
   r.balance = balance(r);
   r.discount_offers = choferes.discountOffers(db, r);
   r.log = db
@@ -807,7 +821,7 @@ function checkin(db, id, input, userId) {
     if (outAgain && input.send_to_maintenance) fail(409, 'El auto ya salió con otro contrato: no se puede mandar al taller desde acá');
     if (!outAgain) {
       // Con turnos, si el otro chofer sigue con el auto, queda alquilado.
-      const nextStatus = input.send_to_maintenance ? 'mantenimiento' : otherShiftOut(db, r.vehicle_id, r.id) ? 'alquilado' : 'disponible';
+      const nextStatus = statusOnReturn(db, r.vehicle_id, r.id, input.send_to_maintenance);
       // Devuelto en un punto de entrega (aeropuerto): el auto no queda ahí, sigue en su sucursal.
       const stays = (db.prepare('SELECT pickup_only FROM branches WHERE id = ?').get(returnBranch) || {}).pickup_only ? null : returnBranch;
       db.prepare('UPDATE vehicles SET status = ?, km = ?, fuel = ?, branch_id = COALESCE(?, branch_id), panapass = COALESCE(?, panapass) WHERE id = ?').run(nextStatus, inKm, inFuel, stays, inPanapass, r.vehicle_id);
@@ -834,6 +848,17 @@ function checkin(db, id, input, userId) {
   updated = getReservation(db, r.id);
   emit(db, 'reservation.checked_in', publicView(updated));
   return updated;
+}
+
+/**
+ * Cómo queda un auto cuando un chofer lo devuelve o lo cambia: al taller si lo mandan, alquilado si lo sigue usando el del otro turno, o libre.
+ * Si ya estaba en el taller (lo mandó el chofer del otro turno) se queda ahí: antes volvía a figurar libre (Rental Driver, 26/12).
+ */
+function statusOnReturn(db, vehicleId, id, toShop) {
+  if (toShop) return 'mantenimiento';
+  const now = (db.prepare('SELECT status FROM vehicles WHERE id = ?').get(vehicleId) || {}).status;
+  if (now === 'mantenimiento' || now === 'fuera_servicio') return now;
+  return otherShiftOut(db, vehicleId, id) ? 'alquilado' : 'disponible';
 }
 
 /**
@@ -901,7 +926,7 @@ function changeVehicle(db, id, input, userId) {
     const kmBefore = (r.contract.km_before || 0) + (inKm - r.contract.out_km);
     db.prepare('UPDATE contracts SET out_km = ?, out_fuel = ?, km_before = ? WHERE id = ?').run(outKm, outFuel, kmBefore, r.contract.id);
     // El auto que devuelve: libre, en el taller si se rompió, o sigue alquilado si lo usa el chofer del otro turno.
-    const oldStatus = input.send_to_maintenance ? 'mantenimiento' : otherShiftOut(db, r.vehicle_id, r.id) ? 'alquilado' : 'disponible';
+    const oldStatus = statusOnReturn(db, r.vehicle_id, r.id, input.send_to_maintenance);
     db.prepare('UPDATE vehicles SET status = ?, km = MAX(km, ?), fuel = ? WHERE id = ?').run(oldStatus, inKm, inFuel, r.vehicle_id);
     if (input.send_to_maintenance) {
       db.prepare("INSERT INTO maintenance (vehicle_id, kind, description, start_date, km, status) VALUES (?, 'reparacion', ?, ?, ?, 'abierto')").run(
