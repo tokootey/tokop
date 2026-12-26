@@ -56,3 +56,18 @@ test('la reserva de un cubre muestra sus jornadas y las fotos de los cambios de 
   assert.equal(R.getReservation(db, ana).cover_days, undefined, 'el alquiler del titular sigue igual');
   assert.equal(R.getReservation(db, ana).files.length, 2);
 });
+
+test('auto mandado al taller por un chofer: sigue en el taller cuando el del otro turno también lo deja', () => {
+  const { db, ana, who, car } = setup();
+  const id = (sql, ...a) => Number(db.prepare(sql).run(...a).lastInsertRowid);
+  const status = () => db.prepare('SELECT status FROM vehicles WHERE id = ?').get(car).status;
+  const night = `${day(-2)}T19:00`;
+  const beto = R.createReservation(db, { customer_id: who('Beto'), category_id: 1, vehicle_id: car, pickup_at: night, return_at: C.addPeriod(night, 'dia'), status: 'confirmada', shift: 'noche', day_rate: 50000 });
+  R.checkout(db, beto.id, { vehicle_id: car, out_at: night, out_km: 1000, out_fuel: 8 });
+  const [b, c] = ['AA 2', 'AA 3'].map((plate) => id("INSERT INTO vehicles (plate, category_id, km, fuel) VALUES (?, 1, 500, 8)", plate));
+  R.changeVehicle(db, ana, { vehicle_id: b, in_km: 1000, in_fuel: 8, out_km: 500, out_fuel: 8, send_to_maintenance: true, notes: 'Frenos' }, 1);
+  assert.equal(status(), 'mantenimiento');
+  R.changeVehicle(db, beto.id, { vehicle_id: c, in_km: 1000, in_fuel: 8, out_km: 500, out_fuel: 8 }, 1);
+  assert.equal(status(), 'mantenimiento', 'antes volvía a figurar libre');
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM maintenance WHERE vehicle_id = ? AND status = 'abierto'").get(car).n, 1);
+});

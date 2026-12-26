@@ -821,7 +821,7 @@ function checkin(db, id, input, userId) {
     if (outAgain && input.send_to_maintenance) fail(409, 'El auto ya salió con otro contrato: no se puede mandar al taller desde acá');
     if (!outAgain) {
       // Con turnos, si el otro chofer sigue con el auto, queda alquilado.
-      const nextStatus = input.send_to_maintenance ? 'mantenimiento' : otherShiftOut(db, r.vehicle_id, r.id) ? 'alquilado' : 'disponible';
+      const nextStatus = statusOnReturn(db, r.vehicle_id, r.id, input.send_to_maintenance);
       // Devuelto en un punto de entrega (aeropuerto): el auto no queda ahí, sigue en su sucursal.
       const stays = (db.prepare('SELECT pickup_only FROM branches WHERE id = ?').get(returnBranch) || {}).pickup_only ? null : returnBranch;
       db.prepare('UPDATE vehicles SET status = ?, km = ?, fuel = ?, branch_id = COALESCE(?, branch_id), panapass = COALESCE(?, panapass) WHERE id = ?').run(nextStatus, inKm, inFuel, stays, inPanapass, r.vehicle_id);
@@ -848,6 +848,17 @@ function checkin(db, id, input, userId) {
   updated = getReservation(db, r.id);
   emit(db, 'reservation.checked_in', publicView(updated));
   return updated;
+}
+
+/**
+ * Cómo queda un auto cuando un chofer lo devuelve o lo cambia: al taller si lo mandan, alquilado si lo sigue usando el del otro turno, o libre.
+ * Si ya estaba en el taller (lo mandó el chofer del otro turno) se queda ahí: antes volvía a figurar libre (Rental Driver, 26/12).
+ */
+function statusOnReturn(db, vehicleId, id, toShop) {
+  if (toShop) return 'mantenimiento';
+  const now = (db.prepare('SELECT status FROM vehicles WHERE id = ?').get(vehicleId) || {}).status;
+  if (now === 'mantenimiento' || now === 'fuera_servicio') return now;
+  return otherShiftOut(db, vehicleId, id) ? 'alquilado' : 'disponible';
 }
 
 /**
@@ -915,7 +926,7 @@ function changeVehicle(db, id, input, userId) {
     const kmBefore = (r.contract.km_before || 0) + (inKm - r.contract.out_km);
     db.prepare('UPDATE contracts SET out_km = ?, out_fuel = ?, km_before = ? WHERE id = ?').run(outKm, outFuel, kmBefore, r.contract.id);
     // El auto que devuelve: libre, en el taller si se rompió, o sigue alquilado si lo usa el chofer del otro turno.
-    const oldStatus = input.send_to_maintenance ? 'mantenimiento' : otherShiftOut(db, r.vehicle_id, r.id) ? 'alquilado' : 'disponible';
+    const oldStatus = statusOnReturn(db, r.vehicle_id, r.id, input.send_to_maintenance);
     db.prepare('UPDATE vehicles SET status = ?, km = MAX(km, ?), fuel = ? WHERE id = ?').run(oldStatus, inKm, inFuel, r.vehicle_id);
     if (input.send_to_maintenance) {
       db.prepare("INSERT INTO maintenance (vehicle_id, kind, description, start_date, km, status) VALUES (?, 'reparacion', ?, ?, ?, 'abierto')").run(
