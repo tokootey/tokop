@@ -1,0 +1,58 @@
+'use strict';
+
+/* Pedidos de Fede (Rental Driver, 26/12): cambiar el día libre con el alquiler en curso, y que la reserva de un cubre muestre sus jornadas y las fotos de los cambios de turno. */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { openDb, setSetting } = require('../src/db');
+const R = require('../src/reservations');
+const C = require('../src/choferes');
+const T = require('../src/turnos');
+const { fmtLocal, nowLocal, parseLocal } = require('../src/util');
+
+const day = (n) => {
+  const d = parseLocal(nowLocal());
+  return fmtLocal(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n)).slice(0, 10);
+};
+const rateOf = (d) => ([0, 5, 6].includes(parseLocal(`${d}T12:00`).getDay()) ? 40000 : 30000);
+
+function setup() {
+  const db = openDb(':memory:');
+  for (const [k, v] of Object.entries({ business_mode: 'choferes', rent_period: 'dia', pay_modes: '1', quick_delivery: '1', shift_board: '1', cover_rate: '30000', cover_weekend_rate: '40000' })) setSetting(db, k, v);
+  const id = (sql, ...a) => Number(db.prepare(sql).run(...a).lastInsertRowid);
+  const cat = id("INSERT INTO categories (code, name, daily_rate) VALUES ('C', 'CONFORT', 58000)");
+  const car = id("INSERT INTO vehicles (plate, category_id, km, fuel) VALUES ('AA 1', ?, 1000, 8)", cat);
+  const who = (name) => id('INSERT INTO customers (full_name, doc_number) VALUES (?, ?)', name, name);
+  const start = `${day(-2)}T07:00`;
+  const r = R.createReservation(db, { customer_id: who('Ana'), category_id: cat, vehicle_id: car, pickup_at: start, return_at: C.addPeriod(start, 'dia'), status: 'confirmada', shift: 'manana', day_rate: 58000 });
+  R.checkout(db, r.id, { vehicle_id: car, out_at: start, out_km: 1000, out_fuel: 8 });
+  return { db, ana: r.id, who, car };
+}
+
+test('día libre con el alquiler en curso: cambia para las jornadas que vienen, no para las ya cargadas', () => {
+  const { db, ana } = setup();
+  const before = R.getReservation(db, ana).periods.map((p) => p.amount);
+  const tomorrow = parseLocal(`${day(1)}T12:00`).getDay();
+  const r = T.setRestDay(db, ana, { rest_weekday: String(tomorrow) }, 1);
+  assert.equal(r.rest_weekday, tomorrow);
+  assert.deepEqual(r.periods.map((p) => p.amount), before, 'lo ya cargado no se toca');
+  C.renewDue(db, `${day(2)}T23:00`);
+  const byDay = Object.fromEntries(R.getReservation(db, ana).periods.map((p) => [p.start_at.slice(0, 10), p.amount]));
+  assert.deepEqual([byDay[day(1)], byDay[day(2)]], [0, 58000], 'mañana es libre y pasado se cobra');
+  assert.equal(T.setRestDay(db, ana, { rest_weekday: '' }, 1).rest_weekday, null, 'también se puede dejar sin día libre');
+  assert.ok(R.getReservation(db, ana).log.some((l) => l.action === 'dia_libre_cambiado'));
+});
+
+test('la reserva de un cubre muestra sus jornadas y las fotos de los cambios de turno de esos días', () => {
+  const { db, ana, who } = setup();
+  T.addCover(db, ana, { customer_id: who('Beto'), from: day(-1), to: day(0) });
+  const coverId = db.prepare('SELECT cover_id FROM shift_covers').get().cover_id;
+  const photo = (name, at) => db.prepare("INSERT INTO reservation_files (reservation_id, stage, mime, name, path, size, created_at) VALUES (?, 'turno', 'image/jpeg', ?, ?, 1, ?)").run(ana, name, name, at);
+  photo('antes.jpg', `${day(-2)} 19:05:00`); // de antes del cubre
+  photo('suya.jpg', `${day(-1)} 19:05:00`);
+  const cover = R.getReservation(db, coverId);
+  assert.deepEqual(cover.cover_days.map((p) => [p.start_at, p.end_at, p.amount]), [-1, 0].map((n) => [`${day(n)}T07:00`, `${day(n)}T19:00`, rateOf(day(n))]));
+  assert.equal(cover.cover_days.reduce((a, p) => a + p.amount, 0), cover.total);
+  assert.deepEqual(cover.files.map((f) => [f.name, f.shared]), [['suya.jpg', 1]]);
+  assert.equal(R.getReservation(db, ana).cover_days, undefined, 'el alquiler del titular sigue igual');
+  assert.equal(R.getReservation(db, ana).files.length, 2);
+});

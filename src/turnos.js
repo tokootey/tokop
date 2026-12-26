@@ -126,6 +126,25 @@ function moveShift(db, id, input, userId, now = nowLocal()) {
   return R.getReservation(db, r.id);
 }
 
+const WEEKDAYS = ['domingos', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábados'];
+/** Pedido de Fede (26/12): cambiar el día libre de un alquiler en curso. Vale para las jornadas que todavía no se sumaron. */
+function setRestDay(db, id, input, userId) {
+  const r = running(db, id);
+  const terms = choferes.normTerms({ shift: r.shift, day_rate: r.day_rate, weekend_rate: r.weekend_rate, weekend_from: r.weekend_from, rest_weekday: (input || {}).rest_weekday }, getSettings(db));
+  db.prepare('UPDATE reservations SET rest_weekday = ?, updated_at = ? WHERE id = ?').run(terms.rest_weekday, nowLocal(), r.id);
+  R.log(db, r.id, userId, 'dia_libre_cambiado', terms.rest_weekday === null ? 'Sin día libre' : `Libre los ${WEEKDAYS[terms.rest_weekday]}`);
+  return R.getReservation(db, r.id);
+}
+
+/** Las jornadas de un cubre (su reserva no tiene períodos): una por día, a la tarifa de cubre; si no suman su total, se reparte parejo. */
+function coverDays(s, r) {
+  if (r.source !== 'cubre' || !HOURS[r.shift]) return [];
+  const list = [];
+  for (let d = r.pickup_at.slice(0, 10), n = 1; d <= lastDay(r) && n <= 61; d = addDay(d), n++) list.push({ n, start_at: slot(r.shift, d).start, end_at: slot(r.shift, d).end, amount: coverRate(s, d) });
+  if (Math.abs(list.reduce((a, p) => a + p.amount, 0) - r.total) > 0.005) for (const p of list) p.amount = round2(r.total / list.length);
+  return list;
+}
+
 /** Lo que paga un cubre por un día: de lunes a jueves una tarifa y de viernes a domingo otra. */
 function coverRate(s, day) {
   const base = Number(s.cover_rate) || 0;
@@ -360,4 +379,4 @@ function dropOut(db, id, input, userId, now = nowLocal()) {
   return out;
 }
 
-module.exports = { addCover, addFreeCover, endFreeCover, board, drivers, dropOut, enabled, endCover, moveShift, pauseDriver, reassign };
+module.exports = { coverDays, setRestDay, addCover, addFreeCover, endFreeCover, board, drivers, dropOut, enabled, endCover, moveShift, pauseDriver, reassign };

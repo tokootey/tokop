@@ -70,6 +70,20 @@ function getReservation(db, id) {
   Object.assign(r, choferes.rentalExtras(db, r));
   // Reservada sin entregar: los días que abarca, para verlos antes de que empiece a cobrar.
   r.planned_periods = r.status === 'confirmada' && !r.periods.length && choferes.isChoferes(getSettings(db)) ? choferes.planPeriods(db, r, r.pickup_at) : [];
+  if (r.source === 'cubre' && r.status === 'finalizada' && !r.periods.length) {
+    // Cubre: sus jornadas, y las fotos de los cambios de turno de ese auto mientras lo manejó (están en el alquiler del titular).
+    // shortcut: busca por el auto que tiene hoy la reserva del titular; si después lo cambiaron de auto, esas fotos no salen acá.
+    r.cover_days = require('./turnos').coverDays(getSettings(db), r); // acá adentro: turnos.js ya requiere este archivo
+    const until = fmtLocal(new Date(parseLocal(r.return_at).getTime() + 3 * 3600000)).replace('T', ' ');
+    const shared = db
+      .prepare(
+        `SELECT f.id, f.stage, f.name, f.mime, f.size, f.created_at, u.name AS user_name, 1 AS shared
+         FROM reservation_files f JOIN reservations x ON x.id = f.reservation_id LEFT JOIN users u ON u.id = f.created_by
+         WHERE x.vehicle_id = ? AND f.reservation_id <> ? AND f.stage = 'turno' AND f.created_at >= ? AND f.created_at <= ? GROUP BY f.path ORDER BY f.id`,
+      )
+      .all(r.vehicle_id, r.id, r.pickup_at.replace('T', ' '), until);
+    r.files.push(...shared);
+  }
   r.balance = balance(r);
   r.discount_offers = choferes.discountOffers(db, r);
   r.log = db

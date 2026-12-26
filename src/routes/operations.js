@@ -472,6 +472,7 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
   // --- Calendario de asignaciones por turno (turnos.js) ---
   router.get('/planning/shifts', (req, res) => res.json(turnos.board(db, { date: req.query.date, branch: branchOf(req) || null })));
   router.post('/reservations/:id/move-shift', (req, res) => res.json(turnos.moveShift(db, req.params.id, req.body || {}, req.user.id)));
+  router.put('/reservations/:id/rest-day', (req, res) => res.json(turnos.setRestDay(db, req.params.id, req.body || {}, req.user.id)));
   router.post('/reservations/:id/covers', (req, res) => res.json(turnos.addCover(db, req.params.id, req.body || {}, req.user.id)));
   router.post('/reservations/:id/covers/:cover/end', (req, res) => res.json(turnos.endCover(db, req.params.id, req.params.cover, { remove: (req.body || {}).remove === true }, req.user.id)));
   router.post('/planning/covers', (req, res) => res.json(turnos.addFreeCover(db, req.body || {}, req.user.id)));
