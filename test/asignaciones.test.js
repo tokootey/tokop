@@ -183,10 +183,12 @@ test('finalizar turno: el chofer sigue con su turno, pero el calendario marca qu
   const a = f.car('AA 1');
   const ana = f.rent(a, 'Ana', 'manana');
   f.rent(a, 'Beto', 'noche');
-  assert.equal(f.cell('AA 1', 'manana', day(0)).ended, null);
+  // La jornada de la mañana va de 07:00 a 07:00: antes de las 7, lo que se finaliza ahora es de la jornada de ayer.
+  const j = nowLocal().slice(11, 16) < '07:00' ? -1 : 0;
+  assert.equal(f.cell('AA 1', 'manana', day(j)).ended, null);
   R.shiftChange(f.db, ana, { km: 1200, fuel: 8 }, 1);
-  const c = f.cell('AA 1', 'manana', day(0));
+  const c = f.cell('AA 1', 'manana', day(j));
   assert.deepEqual([c.state, c.status, !!c.ended], ['asignado', 'en_curso', true]);
-  assert.equal(f.cell('AA 1', 'noche', day(0)).ended, null, 'el que recibe no finalizó nada');
-  assert.equal(f.cell('AA 1', 'manana', day(1)).ended, null, 'mañana vuelve a tener su turno');
+  assert.equal(f.cell('AA 1', 'noche', day(j)).ended, null, 'el que recibe no finalizó nada');
+  assert.equal(f.cell('AA 1', 'manana', day(j + 1)).ended, null, 'mañana vuelve a tener su turno');
 });
