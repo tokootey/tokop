@@ -342,6 +342,22 @@ test('corregir el inicio de un alquiler en curso: se rearman los días desde la 
   assert.throws(() => C.restart(db, r.id, '2999-01-01T10:00'), /todavía no llegó/);
   assert.throws(() => C.restart(db, r.id, 'ayer'), /inválida/);
 
+  // Finalizado (se cargó tarde): los mismos días e importes, corridos a la fecha real.
+  const fin = R.createReservation(db, { customer_id: customer, category_id: cat, pickup_at: daysAgo(9), return_at: daysAgo(8), status: 'confirmada' });
+  const before = db.prepare('SELECT amount FROM rental_periods WHERE reservation_id = ? ORDER BY n').all(r.id);
+  db.prepare("UPDATE reservations SET status = 'finalizada' WHERE id = ?").run(r.id);
+  C.restart(db, r.id, daysAgo(9), 1);
+  const moved = R.getReservation(db, r.id);
+  assert.deepEqual(moved.periods.map((p) => p.amount), before.map((p) => p.amount));
+  assert.equal(moved.periods[0].start_at, daysAgo(9));
+  assert.equal(moved.periods[2].end_at, daysAgo(6));
+  assert.equal(moved.pickup_at, daysAgo(9));
+  assert.equal(moved.return_at, daysAgo(6));
+  assert.equal(moved.total, 150000);
+  db.prepare("UPDATE reservations SET status = 'en_curso' WHERE id = ?").run(r.id);
+  C.restart(db, r.id, daysAgo(2), 1);
+  assert.throws(() => C.restart(db, fin.id, daysAgo(9)), /en curso o finalizado/);
+
   // Hoy y la flota: un alquiler por tiempo indeterminado no es una devolución (ni vencida ni para hoy). Por la API, solo un admin corrige.
   ensureAdmin(db);
   const server = createApp(db).listen(0);

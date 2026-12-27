@@ -3646,9 +3646,9 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
     start: () =>
       openModal(
         'Corregir desde cuándo corre el alquiler',
-        `<p class="muted">Para un alquiler que se cargó con otra fecha: se rearman los ${periodWord(2)} desde la fecha nueva hasta hoy, al precio de ahora. Los pagos no se tocan.</p>${formHtml(
+        `<p class="muted">Para un alquiler que se cargó con otra fecha: ${r.status === 'finalizada' ? `se corren los mismos ${periodWord(2)} a la fecha nueva, con los mismos importes` : `se rearman los ${periodWord(2)} desde la fecha nueva hasta hoy, al precio de ahora`}. Los pagos no se tocan.</p>${formHtml(
           [{ name: 'start_at', label: 'Empezó el', type: 'datetime-local', required: true }],
-          { start_at: r.pickup_at },
+          { start_at: r.periods[0] ? r.periods[0].start_at : r.pickup_at },
         )}`,
         async (d) => {
           await PUT(`/reservations/${r.id}/start`, d);
@@ -4843,7 +4843,7 @@ function rentalCardHtml(r) {
       ${open && choferesMode() ? '<button class="btn small" type="button" data-act="uploadProof">Subir comprobante</button>' : ''}
       ${(open || r.status === 'finalizada') && choferesMode() ? '<button class="btn small" type="button" data-act="statement">Resumen en PDF</button>' : ''}
       ${open && payModes() && r.periods.length ? '<button class="btn small" type="button" data-act="restDay">Cambiar día libre</button>' : ''}
-      ${open && isAdmin() && r.periods.length ? '<button class="btn small" type="button" data-act="start">Corregir inicio</button>' : ''}
+      ${(open || r.status === 'finalizada') && isAdmin() && r.periods.length ? '<button class="btn small" type="button" data-act="start">Corregir inicio</button>' : ''}
     </div></div>`;
 }
 

@@ -274,15 +274,30 @@ function renew(db, reservationId, now = nowLocal(), userId = null) {
 /**
  * Corregir desde cuándo corre un alquiler en curso (por ejemplo, uno que venía de antes y se cargó con otra fecha):
  * se rearman los períodos desde la fecha nueva hasta hoy, al precio de ahora. Los pagos no se tocan.
+ * En uno finalizado no se rearma nada: se corren los mismos períodos a la fecha nueva.
  */
 function restart(db, id, at, userId = null) {
   const r = db.prepare('SELECT r.*, c.daily_rate, c.weekly_rate, c.monthly_rate, c.rest_day_rate FROM reservations r JOIN categories c ON c.id = r.category_id WHERE r.id = ?').get(Number(id));
   if (!r) fail(404, 'Reserva inexistente');
-  if (r.status !== 'en_curso' || !db.prepare('SELECT 1 FROM rental_periods WHERE reservation_id = ?').get(r.id)) fail(409, 'Solo se corrige el inicio de un alquiler en curso');
+  const periods = db.prepare('SELECT id, start_at, end_at FROM rental_periods WHERE reservation_id = ? ORDER BY n').all(r.id);
+  if (!['en_curso', 'finalizada'].includes(r.status) || !periods.length) fail(409, 'Solo se corrige el inicio de un alquiler en curso o finalizado');
   const start = String(at || '').slice(0, 16);
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(start) || Number.isNaN(parseLocal(start).getTime())) fail(400, 'Fecha de inicio inválida');
   const now = nowLocal();
   if (start > now) fail(400, 'El inicio no puede ser una fecha que todavía no llegó');
+  if (r.status === 'finalizada') {
+    // Ya terminó (se cargó tarde, con la fecha del día): los mismos días e importes, corridos a la fecha real.
+    const delta = parseLocal(start).getTime() - parseLocal(periods[0].start_at).getTime();
+    const move = (x) => fmtLocal(new Date(parseLocal(x).getTime() + delta));
+    return tx(db, () => {
+      const upd = db.prepare('UPDATE rental_periods SET start_at = ?, end_at = ? WHERE id = ?');
+      for (const p of periods) upd.run(move(p.start_at), move(p.end_at), p.id);
+      db.prepare('UPDATE reservations SET pickup_at = ? WHERE id = ?').run(start, r.id);
+      db.prepare('UPDATE contracts SET out_at = ? WHERE reservation_id = ?').run(start, r.id);
+      db.prepare("INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, 'inicio_corregido', ?)").run(r.id, userId, JSON.stringify({ antes: periods[0].start_at, ahora: start }));
+      syncReservation(db, r.id);
+    });
+  }
   const settings = getSettings(db);
   const period = rentalPeriod(db, r, settings);
   const car = rentalRate(db, r, period, settings);
