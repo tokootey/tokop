@@ -4837,7 +4837,7 @@ function rentalCardHtml(r) {
     <div class="actions no-print" style="margin-top:12px">
       <button class="btn small" type="button" data-act="fine">Cargar multa</button>
       ${open ? '<button class="btn small" type="button" data-act="plan">Plan de pagos</button>' : ''}
-      ${isAdmin() && r.periods.length && !(r.contract && r.contract.closed_at) ? '<button class="btn small" type="button" data-act="freeDays">Descontar días</button>' : ''}
+      ${isAdmin() && r.periods.length && (open || r.status === 'finalizada') ? '<button class="btn small" type="button" data-act="freeDays">Descontar días</button>' : ''}
       ${open ? '<button class="btn small" type="button" data-act="km">Registrar km</button>' : ''}
       ${open ? '<button class="btn small" type="button" data-act="payProofs">Link de pagos del chofer</button>' : ''}
       ${open && choferesMode() ? '<button class="btn small" type="button" data-act="uploadProof">Subir comprobante</button>' : ''}

@@ -577,7 +577,7 @@ function freeDays(db, r, input, userId) {
   const reason = String(input.reason || '').trim().slice(0, 200);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) fail(400, 'Fechas inválidas');
   if (!reason) fail(400, 'Falta el motivo');
-  if (r.contract && r.contract.closed_at) fail(409, 'El contrato ya está cerrado');
+  // También en uno finalizado: un alquiler cargado tarde puede quedar con días pisados con otra reserva (César, 26/12).
   const periods = db.prepare('SELECT n, amount FROM rental_periods WHERE reservation_id = ? AND amount > 0 AND substr(start_at, 1, 10) BETWEEN ? AND ?').all(r.id, from, to);
   if (!periods.length) fail(400, 'No hay días cobrados entre esas fechas');
   const amount = round2(periods.reduce((a, p) => a + p.amount, 0));
