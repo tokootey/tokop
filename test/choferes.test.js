@@ -623,6 +623,17 @@ test('descontar días (el auto estuvo roto): valen 0, bajan la deuda sin pasar p
   C.freeDays(db, after, { from: '2026-11-06', reason: 'Sigue en el taller' }, 1);
   C.renew(db, r.id, '2026-11-08T12:00');
   assert.deepEqual(R.getReservation(db, r.id).periods.slice(-3).map((p) => p.amount), [0, 20000, 20000]);
+
+  // Finalizado y con el contrato cerrado también se puede: baja el total de la reserva y el total final del contrato.
+  R.checkin(db, r.id, { in_km: 50100, in_fuel: 8 }, 1);
+  const closed = R.getReservation(db, r.id);
+  assert.equal(closed.status, 'finalizada');
+  assert.ok(closed.contract.closed_at);
+  assert.deepEqual(C.freeDays(db, closed, { from: '2026-11-08', reason: 'Se pisaba con otra reserva' }, 1), { periods: 1, amount: 20000 });
+  const fixed = R.getReservation(db, r.id);
+  assert.equal(fixed.total, closed.total - 20000);
+  assert.equal(fixed.contract.final_total, closed.contract.final_total - 20000);
+  assert.equal(fixed.status, 'finalizada');
 });
 
 test('link de pagos del chofer: sube el comprobante, cuenta cuando la agencia lo confirma y el descuento de la semana se aplica solo', () => {
