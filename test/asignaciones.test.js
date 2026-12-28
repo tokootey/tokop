@@ -155,6 +155,21 @@ test('cubre cargado por error: se quita y el titular vuelve a deber todo; un dí
   assert.equal(f.get(ana).charges.find((c) => c.kind === 'cubre').amount, -10000);
 });
 
+test('día libre: el titular puede cubrir su propio día pagando la tarifa de cubre, y solo ese día', () => {
+  const f = fleet();
+  const ana = f.rent(f.car('AA 1'), 'Ana', 'manana');
+  const me = f.get(ana).customer_id;
+  assert.throws(() => T.addCover(f.db, ana, { customer_id: me, from: day(1), to: day(1) }), /otro chofer/);
+  T.setRestDay(f.db, ana, { rest_weekday: parseLocal(`${day(1)}T12:00`).getDay() });
+  assert.throws(() => T.addCover(f.db, ana, { customer_id: me, from: day(1), to: day(2) }), /otro chofer/);
+  T.addCover(f.db, ana, { customer_id: me, from: day(1), to: day(1) });
+  const c = f.cell('AA 1', 'manana', day(1));
+  assert.deepEqual([c.state, c.cover.name, c.rest], ['cubre', 'Ana', false]);
+  assert.equal(f.get(c.cover.cover_id).balance.pending, rateOf(day(1)));
+  C.renewDue(f.db, `${day(1)}T23:00`);
+  assert.equal(f.get(ana).charges.filter((x) => x.kind === 'cubre').length, 0, 'su alquiler ese día vale 0: no hay nada que descontarle');
+});
+
 test('cubre en un turno libre: ocupa el turno esos días, debe su tarifa y al terminar queda libre', () => {
   const f = fleet();
   const a = f.car('AA 1');
