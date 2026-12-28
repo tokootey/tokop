@@ -1585,8 +1585,8 @@ on(/^\/caja$/, async (view) => {
   let to = date;
   let account = ''; // una sola forma de pago, para comparar con el resumen del banco
   let turn = ''; // cobros de la mañana o de la tarde, por la hora en que se cargaron (pedido de Fede, 28/12)
-  // shortcut: el corte entre mañana y tarde está fijo a las 14:00; si cada agencia necesita el suyo, pasarlo a un ajuste.
-  const TURNS = { manana: ['Mañana (hasta las 14:00)', (h) => h < '14:00'], tarde: ['Tarde (desde las 14:00)', (h) => h >= '14:00'] };
+  // shortcut: el corte entre mañana y tarde está fijo a las 12:00; si cada agencia necesita el suyo, pasarlo a un ajuste.
+  const TURNS = { manana: ['Mañana (de 00:00 a 12:00)', (h) => h < '12:00'], tarde: ['Tarde (de 12:00 a 00:00)', (h) => h >= '12:00'] };
   const branchName = () => (state.branches.find((b) => String(b.id) === String(state.branch)) || { name: 'Todas las sucursales' }).name;
   const load = async () => {
     const got = await GET(`/cash?date=${date}&to=${to}${branchQS('&')}`);
