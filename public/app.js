@@ -1584,13 +1584,18 @@ on(/^\/caja$/, async (view) => {
   let date = ymd(new Date());
   let to = date;
   let account = ''; // una sola forma de pago, para comparar con el resumen del banco
-  let turn = ''; // cobros de la mañana o de la tarde, por la hora en que se cargaron (pedido de Fede, 28/12)
-  // shortcut: el corte entre mañana y tarde está fijo a las 14:00; si cada agencia necesita el suyo, pasarlo a un ajuste.
-  const TURNS = { manana: ['Mañana (hasta las 14:00)', (h) => h < '14:00'], tarde: ['Tarde (desde las 14:00)', (h) => h >= '14:00'] };
+  let hFrom = ''; // cobros entre dos horas, por la hora en que se cargaron (pedido de Rental Driver, 28/12)
+  let hTo = '';
+  // "Hasta" no incluye ese minuto, así dos rangos seguidos no cuentan dos veces el mismo cobro; si es menor que "desde" cruza la medianoche (12:00 a 00:00, 19:00 a 07:00).
+  const inHours = (h) => (hFrom && hTo && hTo <= hFrom ? h >= hFrom || h < hTo : (!hFrom || h >= hFrom) && (!hTo || h < hTo));
+  const hours = () => (hFrom || hTo ? ` · de ${hFrom || '00:00'} a ${hTo || '00:00'}` : '');
   const branchName = () => (state.branches.find((b) => String(b.id) === String(state.branch)) || { name: 'Todas las sucursales' }).name;
   const load = async () => {
+    const asked = date + to;
     const got = await GET(`/cash?date=${date}&to=${to}${branchQS('&')}`);
-    const rows = turn ? got.rows.filter((p) => TURNS[turn][1](p.at.slice(11, 16))) : got.rows;
+    if (asked !== date + to) return; // respuesta vieja: al tipear la fecha salen varios pedidos y uno lento pisaba el total con el de otro rango
+    const turn = hFrom || hTo;
+    const rows = turn ? got.rows.filter((p) => inHours(p.at.slice(11, 16))) : got.rows;
     const sums = {};
     for (const p of rows) sums[p.method] = Math.round(((sums[p.method] || 0) + p.amount) * 100) / 100;
     const all = turn ? { ...got, rows, by_method: Object.entries(sums).map(([method, amount]) => ({ method, amount })), total: Math.round(rows.reduce((a, p) => a + p.amount, 0) * 100) / 100 } : got;
@@ -1604,7 +1609,7 @@ on(/^\/caja$/, async (view) => {
       <div class="page-head"><h1>Caja diaria</h1><button class="btn primary" id="cash-pdf">PDF para enviar</button></div>
       <div class="toolbar"><label>Desde<input type="date" id="cash-date" value="${date}" max="${today}"/></label><label>Hasta<input type="date" id="cash-to" value="${to}" max="${today}"/></label>
         <label>Cuenta<select id="cash-account"><option value="">Todas</option>${accounts.map((m) => `<option value="${esc(m)}"${m === account ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
-        <label>Turno<select id="cash-turn"><option value="">Todo el día</option>${Object.entries(TURNS).map(([k, [label]]) => `<option value="${k}"${k === turn ? ' selected' : ''}>${label}</option>`).join('')}</select></label><span class="muted">${esc(branchName())}</span></div>
+        <label>Hora desde<input type="time" id="cash-hfrom" value="${hFrom}"/></label><label>Hora hasta<input type="time" id="cash-hto" value="${hTo}"/></label><span class="muted">${esc(branchName())}</span></div>
       <div class="chips">${cash.by_method.map((m) => `<span class="chip">${esc(m.method)}: <b>${money(m.amount)}</b></span>`).join('')}<span class="chip on">${oneDay ? 'Total del día' : 'Total'}: <b>${money(cash.total)}</b></span></div>
       ${
         cash.rows.length
@@ -1635,13 +1640,17 @@ on(/^\/caja$/, async (view) => {
       account = e.target.value;
       run(load);
     });
-    $('#cash-turn').addEventListener('change', (e) => {
-      turn = e.target.value;
+    $('#cash-hfrom').addEventListener('change', (e) => {
+      hFrom = e.target.value;
+      run(load);
+    });
+    $('#cash-hto').addEventListener('change', (e) => {
+      hTo = e.target.value;
       run(load);
     });
     $('#cash-pdf').addEventListener('click', () => {
       if (!window.jspdf) return toast('No se pudo cargar el generador de PDF. Recargá la página e intentá de nuevo.', true);
-      const { doc, filename } = buildCashPdf(cash, turn ? `${branchName()} · ${TURNS[turn][0]}` : branchName(), account);
+      const { doc, filename } = buildCashPdf(cash, branchName() + hours(), account);
       const file = new File([doc.output('blob')], filename, { type: 'application/pdf' });
       // En el celular se abre el menú de compartir (WhatsApp, email); en la compu se descarga (Chrome de Windows también sabe compartir).
       if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file], title: filename }).catch(() => {});
