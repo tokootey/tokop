@@ -821,7 +821,7 @@ function checkin(db, id, input, userId) {
     if (outAgain && input.send_to_maintenance) fail(409, 'El auto ya salió con otro contrato: no se puede mandar al taller desde acá');
     if (!outAgain) {
       // Con turnos, si el otro chofer sigue con el auto, queda alquilado.
-      const nextStatus = statusOnReturn(db, r.vehicle_id, r.id, input.send_to_maintenance);
+      const nextStatus = statusOnReturn(db, r.vehicle_id, r.id, input.send_to_maintenance, inAt);
       // Devuelto en un punto de entrega (aeropuerto): el auto no queda ahí, sigue en su sucursal.
       const stays = (db.prepare('SELECT pickup_only FROM branches WHERE id = ?').get(returnBranch) || {}).pickup_only ? null : returnBranch;
       db.prepare('UPDATE vehicles SET status = ?, km = ?, fuel = ?, branch_id = COALESCE(?, branch_id), panapass = COALESCE(?, panapass) WHERE id = ?').run(nextStatus, inKm, inFuel, stays, inPanapass, r.vehicle_id);
@@ -854,11 +854,13 @@ function checkin(db, id, input, userId) {
  * Cómo queda un auto cuando un chofer lo devuelve o lo cambia: al taller si lo mandan, alquilado si lo sigue usando el del otro turno, o libre.
  * Si ya estaba en el taller (lo mandó el chofer del otro turno) se queda ahí: antes volvía a figurar libre (Rental Driver, 26/12).
  */
-function statusOnReturn(db, vehicleId, id, toShop) {
+function statusOnReturn(db, vehicleId, id, toShop, at = nowLocal()) {
   if (toShop) return 'mantenimiento';
   const now = (db.prepare('SELECT status FROM vehicles WHERE id = ?').get(vehicleId) || {}).status;
   if (now === 'mantenimiento' || now === 'fuera_servicio') return now;
-  return otherShiftOut(db, vehicleId, id) ? 'alquilado' : 'disponible';
+  if (otherShiftOut(db, vehicleId, id)) return 'alquilado';
+  // Lo mandaron al taller estando alquilado: al devolverlo sigue en el taller (una devolución cargada con fecha anterior al taller no cuenta).
+  return db.prepare("SELECT 1 FROM maintenance WHERE vehicle_id = ? AND status = 'abierto' AND start_date <= ? LIMIT 1").get(vehicleId, at.slice(0, 10)) ? 'mantenimiento' : 'disponible';
 }
 
 /**

@@ -1153,7 +1153,7 @@ async function auxFleet(view) {
           }</td>
           <td class="right">${num(v.km || 0)}</td><td>${fuel(v.fuel) || '—'}</td>
           <td><div class="dayrow docs" style="grid-template-columns:repeat(${dueList(v).length},minmax(84px,1fr));padding:0;border:0">${dueDocs(v)}</div></td>
-          <td class="nowrap"><button class="btn small" type="button" data-reading>Km y combustible</button>${proOn() && v.status !== 'alquilado' ? ` <button class="btn small" type="button" data-shop>${v.status === 'mantenimiento' ? 'Sacar del taller' : 'Mandar al taller'}</button>` : ''}</td></tr>`,
+          <td class="nowrap"><button class="btn small" type="button" data-reading>Km y combustible</button>${proOn() ? ` <button class="btn small" type="button" data-shop>${inShop(v) ? 'Sacar del taller' : 'Mandar al taller'}</button>` : ''}</td></tr>`,
       )
       .join('')}</tbody></table></div>`;
   const of = (el) => rows.find((v) => v.id === Number(el.closest('tr').dataset.id));
@@ -1173,8 +1173,8 @@ async function auxFleet(view) {
   $$('[data-shop]', view).forEach((b) =>
     b.addEventListener('click', async () => {
       const v = of(b);
-      const today = new Date().toISOString().slice(0, 10);
-      if (v.status !== 'mantenimiento') {
+      const today = localISO(new Date()).slice(0, 10); // el día de acá, no el de UTC: de noche caía en mañana
+      if (!inShop(v)) {
         return openModal(
           `Mandar al taller · ${v.plate}`,
           formHtml(
@@ -1184,7 +1184,7 @@ async function auxFleet(view) {
             ],
             { kind: 'service' },
             'Mandar al taller',
-          ) + '<p class="muted">Mientras esté en el taller no se puede reservar ni entregar.</p>',
+          ) + (v.status === 'alquilado' ? SHOP_RENTED : '<p class="muted">Mientras esté en el taller no se puede reservar ni entregar.</p>'),
           async (d) => {
             await POST('/maintenance', { ...d, vehicle_id: v.id, start_date: today, km: v.km, status: 'abierto' });
             toast(`${v.plate} quedó en el taller`);
@@ -1194,7 +1194,7 @@ async function auxFleet(view) {
       }
       const open = (await GET(`/maintenance?q=${encodeURIComponent(v.plate)}`)).filter((m) => m.vehicle_id === v.id && m.status === 'abierto');
       if (!open.length) return toast('Este auto se puso en taller a mano: lo saca un administrador desde Autos', true);
-      if (!(await confirmModal({ title: `Sacar del taller · ${v.plate}`, text: 'El auto vuelve a Disponible.', ok: 'Sacar del taller' }))) return;
+      if (!(await confirmModal({ title: `Sacar del taller · ${v.plate}`, text: v.status === 'alquilado' ? 'El auto vuelve con su chofer y el alquiler se cobra de nuevo.' : 'El auto vuelve a Disponible.', ok: 'Sacar del taller' }))) return;
       await run(async () => {
         for (const m of open) await PUT(`/maintenance/${m.id}`, { status: 'cerrado', end_date: today });
       }, `${v.plate} volvió a la flota`);
@@ -3699,19 +3699,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           reload();
         },
       ),
-    restDay: () =>
-      openModal(
-        'Cambiar día libre',
-        `<p class="muted">Vale para los días que todavía no se sumaron a la cuenta. Los que ya están cargados quedan como están.</p>${formHtml(
-          [{ name: 'rest_weekday', label: 'Día libre (no se cobra)', type: 'select', full: true, options: [['', 'Ninguno'], ...REST_DAYS] }],
-          { rest_weekday: r.rest_weekday ?? '' },
-        )}`,
-        async (d) => {
-          await PUT(`/reservations/${r.id}/rest-day`, { rest_weekday: d.rest_weekday });
-          toast('Día libre cambiado');
-          reload();
-        },
-      ),
+    restDay: () => restDayModal(r, reload),
     print: () => printContract(r),
     voucher: () => sendVoucher(r),
     sign: async () => {
@@ -5202,7 +5190,7 @@ async function shiftBoard(view, highlight) {
   if (highlight) boardDate = (await GET(`/reservations/${highlight}`)).pickup_at.slice(0, 10);
   const b = await GET(`/planning/shifts?date=${boardDate}${branchQS('&')}`);
   const free = (v) => v.manana.state === 'libre' || v.noche.state === 'libre';
-  const FILTERS = { todos: ['Todos', () => true], libres: ['Con turno libre', free], taller: ['En taller', (v) => ['mantenimiento', 'fuera_servicio'].includes(v.status)] };
+  const FILTERS = { todos: ['Todos', () => true], libres: ['Con turno libre', free], taller: ['En taller', (v) => ['mantenimiento', 'fuera_servicio'].includes(v.status) || v.shop] };
   const d = new Date(`${b.date}T12:00`);
   const canWrite = !isContable();
   const menu = (v, shift, c) => {
@@ -5215,9 +5203,13 @@ async function shiftBoard(view, highlight) {
       live && c.shift ? `<button type="button" data-go="${open}?accion=shiftChange">Finalizar turno</button>` : '',
       live && c.shift ? '<button type="button" data-do="move">Cambiar de horario</button>' : '',
       live && c.shift ? '<button type="button" data-do="assign">Poner otro chofer</button>' : '',
+      // Los de tarifa "opción 2" cambian su día libre desde acá, sin tocar la reserva (pedido de Fede, 28/12).
+      live && c.rest_weekday !== null && c.rest_weekday !== undefined ? '<button type="button" data-do="restDay">Cambiar el día libre</button>' : '',
       live ? `<button type="button" data-go="${open}?accion=changeCar">Cambiar de auto</button>` : c.status === 'finalizada' ? '' : `<button type="button" data-go="${open}?accion=assign">Cambiar de auto</button>`,
       live && c.shift && !c.cover && Number(state.settings.cover_rate) > 0 ? '<button type="button" data-do="cover">Asignar un cubre</button>' : '',
       c.cover ? `<button type="button" data-go="#/reservas/${c.cover.cover_id}?accion=pay">Cobrarle al cubre</button><button type="button" data-do="endCover">Terminar o quitar el cubre</button>` : '',
+      // Auto alquilado al taller: el chofer espera sin pagar (pedido de Fede, 27/12).
+      live ? `<button type="button" data-do="${v.shop ? 'release' : 'shop'}">${v.shop ? 'Sacar del taller' : 'Mandar al taller'}</button>` : '',
       c.status === 'finalizada' ? '' : '<button type="button" class="danger" data-do="drop">Dar de baja</button>',
     ];
     return `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(c.name)}">⋯</summary><div class="menu-list" data-car="${v.id}" data-shift="${shift}">${items.join('')}</div></details>`;
@@ -5226,12 +5218,12 @@ async function shiftBoard(view, highlight) {
     const c = v[shift];
     const [title, hours] = SHIFT_TITLE[shift];
     const tag = `<span class="sb-tag">${title}</span>`;
-    const status = v.status === 'mantenimiento' ? 'En taller' : 'Fuera de servicio';
+    const status = v.status === 'fuera_servicio' ? 'Fuera de servicio' : 'En taller';
     if (c.state === 'taller')
       return `<div class="sb-cell taller">${tag}<b>${status}</b>${canWrite ? `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(v.plate)}">⋯</summary><div class="menu-list" data-car="${v.id}" data-shift="${shift}"><button type="button" data-do="release">Volver a ponerlo disponible</button><button type="button" data-go="#/flota?estado=${v.status}">Ver el auto</button></div></details>` : ''}</div>`;
     if (c.state === 'libre')
-      return `<div class="sb-cell libre">${tag}<b>Libre</b>${!canWrite ? '' : `<span data-car="${v.id}" data-shift="${shift}"><button type="button" class="sb-add" data-do="assign" aria-label="Asignar ${esc(v.plate)}, ${title.toLowerCase()} de ${hours}">+ Asignar</button></span>${Number(state.settings.cover_rate) > 0 ? `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(v.plate)}, ${title.toLowerCase()}">⋯</summary><div class="menu-list" data-car="${v.id}" data-shift="${shift}"><button type="button" data-do="cover">Asignar un cubre</button></div></details>` : ''}`}</div>`;
-    const small = c.rest ? 'Franco · turno libre hoy' : c.ended && !c.cover ? `Finalizó el turno · ${stampLocal(c.ended).slice(11, 16)}` : c.cover ? `${c.cover.alone ? 'Cubre' : `Cubre a <a href="#/reservas/${c.id}">${esc(c.name)}</a>`} · hasta el ${shift === 'noche' ? `${fmtD(localISO(addDays(new Date(`${c.cover.to_date}T12:00`), 1)).slice(0, 10)).slice(0, 5)} a las 7:00` : fmtD(c.cover.to_date).slice(0, 5)}` : c.state === 'reservado' ? `Reservado · ${c.status === 'pendiente' ? 'sin confirmar' : 'todavía no se llevó el auto'}` : c.shift ? '' : 'Auto entero';
+      return `<div class="sb-cell libre">${tag}<b>Libre</b>${!canWrite ? '' : `<span data-car="${v.id}" data-shift="${shift}"><button type="button" class="sb-add" data-do="assign" aria-label="Asignar ${esc(v.plate)}, ${title.toLowerCase()} de ${hours}">+ Asignar</button></span><details class="menu sb-menu"><summary aria-label="Opciones de ${esc(v.plate)}, ${title.toLowerCase()}">⋯</summary><div class="menu-list" data-car="${v.id}" data-shift="${shift}">${Number(state.settings.cover_rate) > 0 ? '<button type="button" data-do="cover">Asignar un cubre</button>' : ''}<button type="button" data-do="shop">Mandar al taller</button></div></details>`}</div>`;
+    const small = v.shop && c.status === 'en_curso' && b.date === b.today ? 'En el taller · no se cobra' : c.rest ? 'Franco · turno libre hoy' : c.ended && !c.cover ? `Finalizó el turno · ${stampLocal(c.ended).slice(11, 16)}` : c.cover ? `${c.cover.alone ? 'Cubre' : `Cubre a <a href="#/reservas/${c.id}">${esc(c.name)}</a>`} · hasta el ${shift === 'noche' ? `${fmtD(localISO(addDays(new Date(`${c.cover.to_date}T12:00`), 1)).slice(0, 10)).slice(0, 5)} a las 7:00` : fmtD(c.cover.to_date).slice(0, 5)}` : c.state === 'reservado' ? `Reservado · ${c.status === 'pendiente' ? 'sin confirmar' : 'todavía no se llevó el auto'}` : c.shift ? '' : 'Auto entero';
     return `<div class="sb-cell ${c.rest ? 'libre' : c.state}${c.ended && !c.cover && !c.rest ? ' fin' : ''}${String(c.id) === highlight ? ' just-made' : ''}">${tag}<span class="sb-who"><a href="#/reservas/${c.cover ? c.cover.cover_id : c.id}"><b>${esc(c.cover ? c.cover.name : c.name)}</b></a>${small ? `<small>${small}</small>` : ''}</span>${canWrite ? menu(v, shift, c) : ''}</div>`;
   };
   const list = b.vehicles.filter(FILTERS[boardFilter][1]);
@@ -5348,14 +5340,46 @@ async function assignDriver({ vehicleId = null, shift = null, customerId = null 
   show();
 }
 
+/** Cambiar el día libre de un alquiler: desde la reserva y desde los tres puntos del Calendario. */
+const restDayModal = (r, done) =>
+  openModal(
+    'Cambiar día libre',
+    `<p class="muted">Vale para los días que todavía no se sumaron a la cuenta. Los que ya están cargados quedan como están.</p>${formHtml(
+      [{ name: 'rest_weekday', label: 'Día libre (no se cobra)', type: 'select', full: true, options: [['', 'Ninguno'], ...REST_DAYS] }],
+      { rest_weekday: r.rest_weekday ?? '' },
+    )}`,
+    async (d) => {
+      await PUT(`/reservations/${r.id}/rest-day`, { rest_weekday: d.rest_weekday });
+      toast('Día libre cambiado');
+      done();
+    },
+  );
 const SHIFT_ACTIONS = {
   assign: (v, _c, shift) => assignDriver({ vehicleId: v.id, shift }),
+  restDay: (_v, c) => restDayModal(c, route),
+  shop: (v) =>
+    openModal(
+      `Mandar al taller · ${v.plate}`,
+      formHtml(
+        [
+          { name: 'kind', label: 'Qué se le hace', type: 'select', required: true, options: MAINT_KINDS },
+          { name: 'description', label: 'Justificación (por qué va al taller)', type: 'textarea', full: true, rows: 2, required: true },
+        ],
+        { kind: 'reparacion' },
+        'Mandar al taller',
+      ) + (v.status === 'alquilado' ? SHOP_RENTED : '<p class="muted">Mientras esté en el taller no se puede reservar ni entregar.</p>'),
+      async (d) => {
+        await POST('/maintenance', { ...d, vehicle_id: v.id, start_date: localISO(new Date()).slice(0, 10), km: v.km, status: 'abierto' });
+        toast(`${v.plate} quedó en el taller`);
+        route();
+      },
+    ),
   release: async (v) => {
-    if (!(await confirmModal({ title: `${v.plate}: volver a ponerlo disponible`, text: 'El auto sale del taller o de "Fuera de servicio" y se puede asignar.', ok: 'Ponerlo disponible' }))) return;
+    if (!(await confirmModal(v.status === 'alquilado' ? { title: `Sacar del taller · ${v.plate}`, text: 'El auto vuelve con su chofer y el alquiler se cobra de nuevo.', ok: 'Sacar del taller' } : { title: `${v.plate}: volver a ponerlo disponible`, text: 'El auto sale del taller o de "Fuera de servicio" y se puede asignar.', ok: 'Ponerlo disponible' }))) return;
     const today = localISO(new Date()).slice(0, 10);
     const open = (await GET(`/maintenance?q=${encodeURIComponent(v.plate)}`)).filter((m) => m.vehicle_id === v.id && m.status === 'abierto');
     for (const m of open) await PUT(`/maintenance/${m.id}`, { status: 'cerrado', end_date: today });
-    if (!open.length) await PUT(`/vehicles/${v.id}`, { status: 'disponible' });
+    if (!open.length && v.status !== 'alquilado') await PUT(`/vehicles/${v.id}`, { status: 'disponible' });
     toast(`${v.plate} volvió a la flota`);
     route();
   },
@@ -6137,6 +6161,9 @@ const MAINT_KINDS = [
   ['limpieza', 'Limpieza'],
   ['otro', 'Otro'],
 ];
+// En el taller: por estado o, si está alquilado, por tener un trabajo abierto (el chofer espera sin pagar).
+const inShop = (v) => v.status === 'mantenimiento' || (v.status === 'alquilado' && !!(v.shop_kind || v.shop));
+const SHOP_RENTED = '<p class="muted"><b>Está alquilado:</b> el alquiler sigue abierto y los días que empiecen con el auto en el taller no se cobran. Si le das otro auto, usá <b>Cambiar de auto</b>.</p>';
 const maintKind = (k) => (MAINT_KINDS.find(([v]) => v === k) || [k, k])[1];
 
 /** "hoy 10:00", "mañana 09:30" o "03/11 10:00": cuándo pasa algo, para leer de un vistazo. */
@@ -6149,7 +6176,7 @@ const whenShort = (s) => {
 // Tarjeta del auto: además del estado de ahora, qué le toca después (sale, vuelve) y qué se le hace en el taller.
 const nextMove = (v) => {
   const lines = [];
-  if (v.status === 'mantenimiento' && v.shop_kind) lines.push(`${ICON.wrench}<span><b>${esc(maintKind(v.shop_kind))}</b> desde el ${fmtD(v.shop_since)}</span>`);
+  if (inShop(v) && v.shop_kind) lines.push(`${ICON.wrench}<span><b>${esc(maintKind(v.shop_kind))}</b> desde el ${fmtD(v.shop_since)}</span>`);
   if (v.back_at) lines.push(`${ICON.in}<span>Vuelve <b>${whenShort(v.back_at)}</b></span>`);
   if (v.next_out) lines.push(`${ICON.out}<span>Próxima salida <b>${whenShort(v.next_out)}</b></span>`);
   const soon = v.next_out && v.next_out.slice(0, 10) <= localISO(new Date()).slice(0, 10);
@@ -6185,7 +6212,7 @@ on(
           <button class="btn pill small" type="button" data-edit>Editar</button>
           <button class="btn pill small" type="button" data-papers>${ICON.doc}Papeles</button>
           ${v.status !== 'alquilado' && fleetBranchOptions().length > 1 ? '<button class="btn pill small" type="button" data-branch>Cambiar sucursal</button>' : ''}
-          ${v.status === 'alquilado' ? '' : `<button class="btn pill small${v.status === 'mantenimiento' ? ' warm' : ''}" type="button" data-shop>${ICON.wrench}${v.status === 'mantenimiento' ? 'Sacar del taller' : 'Mandar al taller'}</button>`}
+          <button class="btn pill small${inShop(v) ? ' warm' : ''}" type="button" data-shop>${ICON.wrench}${inShop(v) ? 'Sacar del taller' : 'Mandar al taller'}</button>
           ${isAdmin() ? `<button class="btn icon danger" type="button" data-del aria-label="Borrar ${esc(v.plate)}" title="Borrar">${ICON.trash}</button>` : ''}
         </div>
       </article>`;
@@ -6318,8 +6345,8 @@ on(
           ),
         );
       } else if (e.target.closest('[data-shop]')) {
-        const today = new Date().toISOString().slice(0, 10);
-        if (v.status === 'mantenimiento') {
+        const today = localISO(new Date()).slice(0, 10); // el día de acá, no el de UTC: de noche caía en mañana
+        if (inShop(v)) {
           // Sacar del taller: se cierran sus trabajos abiertos (con la fecha y el costo final) y vuelve a disponible.
           const open = (await shopJobs()).filter((m) => m.status === 'abierto');
           openModal(
@@ -6333,11 +6360,11 @@ on(
                 { end_date: today, cost: open.length === 1 ? open[0].cost || '' : '' },
                 'Sacar del taller',
               ) +
-              '<p class="muted">El auto vuelve a <b>Disponible</b> y el trabajo queda en su historial.</p>',
+              (v.status === 'alquilado' ? '<p class="muted">El auto vuelve con su chofer, el alquiler se cobra de nuevo y el trabajo queda en su historial.</p>' : '<p class="muted">El auto vuelve a <b>Disponible</b> y el trabajo queda en su historial.</p>'),
             async (d) => {
               for (const m of open) await PUT(`/maintenance/${m.id}`, { ...m, status: 'cerrado', end_date: d.end_date, cost: open.length === 1 && d.cost !== '' ? d.cost : m.cost });
               // Sin trabajos abiertos (quedó en taller a mano): se pasa a disponible desde la ficha.
-              if (!open.length) await PUT(`/vehicles/${v.id}`, { ...v, status: 'disponible' });
+              if (!open.length && v.status !== 'alquilado') await PUT(`/vehicles/${v.id}`, { ...v, status: 'disponible' });
               toast(`${v.plate} volvió a la flota`);
               load();
             },
@@ -6355,7 +6382,7 @@ on(
               ],
               { kind: 'service', start_date: today, km: v.km },
               'Mandar al taller',
-            ) + '<p class="muted">Mientras esté en el taller no se puede reservar ni entregar. Cuando vuelva, tocá <b>Sacar del taller</b>.</p>',
+            ) + (v.status === 'alquilado' ? SHOP_RENTED : '') + '<p class="muted">Mientras esté en el taller no se puede reservar ni entregar. Cuando vuelva, tocá <b>Sacar del taller</b>.</p>',
             async (d) => {
               // Reservas que todavía no salieron y tenían este auto: avisar antes de sacarlo de circulación.
               const ahead = (await GET(`/reservations?vehicle_id=${v.id}&status=pendiente,confirmada&from=${d.start_date}`)).sort((a, b) => a.pickup_at.localeCompare(b.pickup_at));

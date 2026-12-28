@@ -192,3 +192,23 @@ test('finalizar turno: el chofer sigue con su turno, pero el calendario marca qu
   assert.equal(f.cell('AA 1', 'noche', day(j)).ended, null, 'el que recibe no finalizó nada');
   assert.equal(f.cell('AA 1', 'manana', day(j + 1)).ended, null, 'mañana vuelve a tener su turno');
 });
+
+// Pedido de Fede (27/12): un auto alquilado se puede mandar al taller; el chofer espera sin pagar y al salir se cobra de nuevo.
+test('auto alquilado en el taller: los días que empiezan ahí valen 0 y al devolverlo sigue en el taller', () => {
+  const f = fleet();
+  const a = f.car('AA 1');
+  const ana = f.rent(a, 'Ana', 'manana', day(-4));
+  const amounts = () => Object.fromEntries(f.db.prepare('SELECT substr(start_at, 1, 10) AS d, amount FROM rental_periods WHERE reservation_id = ?').all(ana).map((p) => [p.d, p.amount]));
+  C.renew(f.db, ana, `${day(-2)}T12:00`);
+  const job = f.db.prepare("INSERT INTO maintenance (vehicle_id, kind, description, start_date, status) VALUES (?, 'reparacion', 'Embrague', ?, 'abierto')").run(a, day(-1)).lastInsertRowid;
+  assert.equal(T.board(f.db, { date: day(0) }).vehicles[0].shop, 1);
+  C.renew(f.db, ana, `${day(0)}T12:00`);
+  assert.ok(amounts()[day(-2)] > 0, 'antes del taller se cobra');
+  assert.deepEqual([amounts()[day(-1)], amounts()[day(0)]], [0, 0]);
+  f.db.prepare("UPDATE maintenance SET status = 'cerrado', end_date = ? WHERE id = ?").run(day(0), job);
+  C.renew(f.db, ana, `${day(1)}T12:00`);
+  assert.equal(amounts()[day(1)], amounts()[day(-2)], 'al salir del taller vuelve al precio de antes');
+  f.db.prepare("UPDATE maintenance SET status = 'abierto', end_date = NULL WHERE id = ?").run(job);
+  R.checkin(f.db, ana, { in_km: 1100, in_fuel: 8 }, 1);
+  assert.equal(f.db.prepare('SELECT status FROM vehicles WHERE id = ?').get(a).status, 'mantenimiento');
+});
