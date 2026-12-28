@@ -256,10 +256,15 @@ function renew(db, reservationId, now = nowLocal(), userId = null) {
   const { period, amountAfter } = nextAmount(db, reservationId, settings);
   const ins = db.prepare('INSERT INTO rental_periods (reservation_id, n, start_at, end_at, amount) VALUES (?, ?, ?, ?, ?)');
   const logIns = db.prepare("INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, 'renovado', ?)");
+  // Auto alquilado que está en el taller: el chofer espera sin pagar, así que el período que empieza esos días vale 0 (pedido de Fede, 27/12).
+  const inShop = db.prepare(
+    "SELECT 1 FROM maintenance m JOIN reservations r ON r.vehicle_id = m.vehicle_id WHERE r.id = ? AND m.start_date <= ? AND (m.status = 'abierto' OR m.end_date >= ?) LIMIT 1",
+  );
   let added = 0;
   tx(db, () => {
     while (last.end_at < now) {
-      const next = { n: last.n + 1, start_at: last.end_at, end_at: addPeriod(last.end_at, period), amount: amountAfter(last, last.end_at) };
+      const day = last.end_at.slice(0, 10);
+      const next = { n: last.n + 1, start_at: last.end_at, end_at: addPeriod(last.end_at, period), amount: inShop.get(reservationId, day, day) ? 0 : amountAfter(last, last.end_at) };
       ins.run(reservationId, next.n, next.start_at, next.end_at, next.amount);
       logIns.run(reservationId, userId, JSON.stringify({ periodo: next.n, desde: next.start_at, hasta: next.end_at, importe: next.amount }));
       last = next;

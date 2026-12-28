@@ -49,7 +49,7 @@ function board(db, { date, branch = null }, now = nowLocal()) {
   const to = slot('noche', day).end;
   const vehicles = db
     .prepare(
-      `SELECT v.id, v.plate, v.brand, v.model, v.status, c.name AS category_name FROM vehicles v JOIN categories c ON c.id = v.category_id
+      `SELECT v.id, v.plate, v.brand, v.model, v.status, v.km, c.name AS category_name, EXISTS (SELECT 1 FROM maintenance m WHERE m.vehicle_id = v.id AND m.status = 'abierto') AS shop FROM vehicles v JOIN categories c ON c.id = v.category_id
        WHERE ? IS NULL OR v.branch_id = ? ORDER BY c.daily_rate, c.code, v.plate`,
     )
     .all(branch, branch);
@@ -86,11 +86,11 @@ function board(db, { date, branch = null }, now = nowLocal()) {
       const rest = !cover && r.status === 'en_curso' && r.rest_weekday !== null && r.rest_weekday === parseLocal(`${day}T12:00`).getDay();
       // La jornada va desde que empieza el turno hasta que empieza el del día siguiente: entregar unos minutos tarde sigue siendo de hoy.
       const fin = r.shift && ended.find((x) => x.reservation_id === r.id && x.at >= toStamp(start) && x.at < toStamp(choferes.addPeriod(start, 'dia')));
-      return { state: cover ? 'cubre' : r.status === 'en_curso' || r.status === 'finalizada' ? 'asignado' : 'reservado', id: r.id, code: r.code, name: r.name, status: r.status, shift: r.shift, cover, rest, ended: fin ? fin.at : null };
+      return { state: cover ? 'cubre' : r.status === 'en_curso' || r.status === 'finalizada' ? 'asignado' : 'reservado', id: r.id, code: r.code, name: r.name, status: r.status, shift: r.shift, rest_weekday: r.rest_weekday, cover, rest, ended: fin ? fin.at : null };
     }
     const a = alone.find((x) => x.vehicle_id === v.id && x.shift === shift && x.pickup_at < end && x.return_at > start);
     if (a) return { state: 'cubre', id: a.id, code: a.code, name: a.name, status: 'finalizada', shift, rest: false, cover: { alone: true, cover_id: a.id, name: a.name, from_date: a.pickup_at.slice(0, 10), to_date: lastDay(a) } };
-    return { state: OUT_OF_FLEET.includes(v.status) ? 'taller' : 'libre' };
+    return { state: OUT_OF_FLEET.includes(v.status) || v.shop ? 'taller' : 'libre' };
   };
   return { date: day, today, vehicles: vehicles.map((v) => ({ ...v, manana: cell(v, 'manana'), noche: cell(v, 'noche') })) };
 }
