@@ -47,6 +47,16 @@ test('el 5% en efectivo es el que le correspondía ese día, no el de hoy', () =
   assert.deepEqual([d.amount, d.date, d.created_at], [-2900, at.slice(0, 10), r.payments[0].created_at]);
 });
 
+test('el 5% también sale si antes se cargaron pagos de días posteriores (César, 28/12)', () => {
+  const { db, id } = rental();
+  R.addPayment(db, id, { amount: 58000, method: 'transferencia', paid_at: ago(1, '20:00') });
+  R.addPayment(db, id, { amount: 58000, method: 'transferencia', paid_at: ago(0, '00:01') });
+  const at = ago(3, '20:00');
+  assert.equal(R.discountOffersAt(db, id, at).find((o) => o.key === 'dia').net, 55100);
+  const r = R.addPayment(db, id, { amount: 55100, method: 'efectivo', discount: 'dia', paid_at: at });
+  assert.equal(r.charges.find((c) => c.kind === 'descuento').amount, -2900);
+});
+
 test('sin fecha sigue igual; futura, inválida o fuera del modo choferes, no', () => {
   const { db, id } = rental();
   assert.equal(R.addPayment(db, id, { amount: 1000 }).payments[0].loaded_at, null);

@@ -447,7 +447,9 @@ function discountOffers(db, r, now = nowLocal()) {
   const offer =(key, p, gross, from) => ({ key, pct: p, gross: round2(gross), discount: round2((gross * p) / 100), net: round2(gross - round2((gross * p) / 100)), from, started: from <= now });
   const from = day.start_at;
   const offers = [];
-  if (dayPct && from <= addPeriod(now, 'dia')) offers.push(offer('dia', dayPct, day.amount - credit, from));
+  // Pago cargado con fecha vieja: si ya cargaron pagos de días posteriores, el primer día impago queda después de esa fecha; lo debe igual, así que el límite es hoy (César, 28/12).
+  const today = chargeClock(settings);
+  if (dayPct && from <= addPeriod(now > today ? now : today, 'dia')) offers.push(offer('dia', dayPct, day.amount - credit, from));
   if (weekPct) {
     let gross = -credit;
     for (let d = 0; d < 7; d++) {
