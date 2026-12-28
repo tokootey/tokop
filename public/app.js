@@ -1584,9 +1584,16 @@ on(/^\/caja$/, async (view) => {
   let date = ymd(new Date());
   let to = date;
   let account = ''; // una sola forma de pago, para comparar con el resumen del banco
+  let turn = ''; // cobros de la mañana o de la tarde, por la hora en que se cargaron (pedido de Fede, 28/12)
+  // shortcut: el corte entre mañana y tarde está fijo a las 14:00; si cada agencia necesita el suyo, pasarlo a un ajuste.
+  const TURNS = { manana: ['Mañana (hasta las 14:00)', (h) => h < '14:00'], tarde: ['Tarde (desde las 14:00)', (h) => h >= '14:00'] };
   const branchName = () => (state.branches.find((b) => String(b.id) === String(state.branch)) || { name: 'Todas las sucursales' }).name;
   const load = async () => {
-    const all = await GET(`/cash?date=${date}&to=${to}${branchQS('&')}`);
+    const got = await GET(`/cash?date=${date}&to=${to}${branchQS('&')}`);
+    const rows = turn ? got.rows.filter((p) => TURNS[turn][1](p.at.slice(11, 16))) : got.rows;
+    const sums = {};
+    for (const p of rows) sums[p.method] = Math.round(((sums[p.method] || 0) + p.amount) * 100) / 100;
+    const all = turn ? { ...got, rows, by_method: Object.entries(sums).map(([method, amount]) => ({ method, amount })), total: Math.round(rows.reduce((a, p) => a + p.amount, 0) * 100) / 100 } : got;
     const accounts = all.by_method.map((m) => m.method);
     if (account && !accounts.includes(account)) accounts.push(account);
     const by_method = all.by_method.filter((m) => m.method === account);
@@ -1596,7 +1603,8 @@ on(/^\/caja$/, async (view) => {
     view.innerHTML = `
       <div class="page-head"><h1>Caja diaria</h1><button class="btn primary" id="cash-pdf">PDF para enviar</button></div>
       <div class="toolbar"><label>Desde<input type="date" id="cash-date" value="${date}" max="${today}"/></label><label>Hasta<input type="date" id="cash-to" value="${to}" max="${today}"/></label>
-        <label>Cuenta<select id="cash-account"><option value="">Todas</option>${accounts.map((m) => `<option value="${esc(m)}"${m === account ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></label><span class="muted">${esc(branchName())}</span></div>
+        <label>Cuenta<select id="cash-account"><option value="">Todas</option>${accounts.map((m) => `<option value="${esc(m)}"${m === account ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+        <label>Turno<select id="cash-turn"><option value="">Todo el día</option>${Object.entries(TURNS).map(([k, [label]]) => `<option value="${k}"${k === turn ? ' selected' : ''}>${label}</option>`).join('')}</select></label><span class="muted">${esc(branchName())}</span></div>
       <div class="chips">${cash.by_method.map((m) => `<span class="chip">${esc(m.method)}: <b>${money(m.amount)}</b></span>`).join('')}<span class="chip on">${oneDay ? 'Total del día' : 'Total'}: <b>${money(cash.total)}</b></span></div>
       ${
         cash.rows.length
@@ -1627,9 +1635,13 @@ on(/^\/caja$/, async (view) => {
       account = e.target.value;
       run(load);
     });
+    $('#cash-turn').addEventListener('change', (e) => {
+      turn = e.target.value;
+      run(load);
+    });
     $('#cash-pdf').addEventListener('click', () => {
       if (!window.jspdf) return toast('No se pudo cargar el generador de PDF. Recargá la página e intentá de nuevo.', true);
-      const { doc, filename } = buildCashPdf(cash, branchName(), account);
+      const { doc, filename } = buildCashPdf(cash, turn ? `${branchName()} · ${TURNS[turn][0]}` : branchName(), account);
       const file = new File([doc.output('blob')], filename, { type: 'application/pdf' });
       // En el celular se abre el menú de compartir (WhatsApp, email); en la compu se descarga (Chrome de Windows también sabe compartir).
       if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file], title: filename }).catch(() => {});
@@ -5223,7 +5235,7 @@ async function shiftBoard(view, highlight) {
       return `<div class="sb-cell taller">${tag}<b>${status}</b>${canWrite ? `<details class="menu sb-menu"><summary aria-label="Opciones de ${esc(v.plate)}">⋯</summary><div class="menu-list" data-car="${v.id}" data-shift="${shift}"><button type="button" data-do="release">Volver a ponerlo disponible</button><button type="button" data-go="#/flota?estado=${v.status}">Ver el auto</button></div></details>` : ''}</div>`;
     if (c.state === 'libre')
       return `<div class="sb-cell libre">${tag}<b>Libre</b>${!canWrite ? '' : `<span data-car="${v.id}" data-shift="${shift}"><button type="button" class="sb-add" data-do="assign" aria-label="Asignar ${esc(v.plate)}, ${title.toLowerCase()} de ${hours}">+ Asignar</button></span><details class="menu sb-menu"><summary aria-label="Opciones de ${esc(v.plate)}, ${title.toLowerCase()}">⋯</summary><div class="menu-list" data-car="${v.id}" data-shift="${shift}">${Number(state.settings.cover_rate) > 0 ? '<button type="button" data-do="cover">Asignar un cubre</button>' : ''}<button type="button" data-do="shop">Mandar al taller</button></div></details>`}</div>`;
-    const small = v.shop && c.status === 'en_curso' && b.date === b.today ? 'En el taller · no se cobra' : c.rest ? 'Franco · turno libre hoy' : c.ended && !c.cover ? `Finalizó el turno · ${stampLocal(c.ended).slice(11, 16)}` : c.cover ? `${c.cover.alone ? 'Cubre' : `Cubre a <a href="#/reservas/${c.id}">${esc(c.name)}</a>`} · hasta el ${shift === 'noche' ? `${fmtD(localISO(addDays(new Date(`${c.cover.to_date}T12:00`), 1)).slice(0, 10)).slice(0, 5)} a las 7:00` : fmtD(c.cover.to_date).slice(0, 5)}` : c.state === 'reservado' ? `Reservado · ${c.status === 'pendiente' ? 'sin confirmar' : 'todavía no se llevó el auto'}` : c.shift ? '' : 'Auto entero';
+    const small = v.shop && c.status === 'en_curso' && b.date === b.today ? 'En el taller · no se cobra' : c.rest ? 'Franco · turno libre hoy' : c.ended && !c.cover ? `Finalizó el turno · ${stampLocal(c.ended).slice(11, 16)}` : c.cover ? `${c.cover.alone ? 'Cubre' : c.cover.name === c.name ? `Maneja en su <a href="#/reservas/${c.id}">día libre</a>` : `Cubre a <a href="#/reservas/${c.id}">${esc(c.name)}</a>`} · hasta el ${shift === 'noche' ? `${fmtD(localISO(addDays(new Date(`${c.cover.to_date}T12:00`), 1)).slice(0, 10)).slice(0, 5)} a las 7:00` : fmtD(c.cover.to_date).slice(0, 5)}` : c.state === 'reservado' ? `Reservado · ${c.status === 'pendiente' ? 'sin confirmar' : 'todavía no se llevó el auto'}` : c.shift ? '' : 'Auto entero';
     return `<div class="sb-cell ${c.rest ? 'libre' : c.state}${c.ended && !c.cover && !c.rest ? ' fin' : ''}${String(c.id) === highlight ? ' just-made' : ''}">${tag}<span class="sb-who"><a href="#/reservas/${c.cover ? c.cover.cover_id : c.id}"><b>${esc(c.cover ? c.cover.name : c.name)}</b></a>${small ? `<small>${small}</small>` : ''}</span>${canWrite ? menu(v, shift, c) : ''}</div>`;
   };
   const list = b.vehicles.filter(FILTERS[boardFilter][1]);
@@ -5409,7 +5421,7 @@ const SHIFT_ACTIONS = {
   },
   cover: async (v, c, shift, b) => {
     const alone = c.state === 'libre'; // turno libre: el cubre no reemplaza a nadie
-    const people = (await GET('/customers')).filter((x) => (alone || x.full_name !== c.name) && !x.blocked_reason);
+    const people = (await GET('/customers')).filter((x) => (alone || x.full_name !== c.name || c.rest) && !x.blocked_reason); // en su día libre el titular puede cubrirse a sí mismo
     const base = Number(state.settings.cover_rate);
     const weekend = Number(state.settings.cover_weekend_rate) || base;
     const first = b.date < b.today ? b.today : b.date;

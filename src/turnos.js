@@ -173,7 +173,9 @@ function addCover(db, id, input, userId) {
   if (to > addDay(from, 60)) fail(400, 'Un cubre se carga por 60 días como mucho');
   const c = db.prepare('SELECT id, full_name, blocked_reason FROM customers WHERE id = ?').get(Number(input.customer_id));
   if (!c) fail(400, 'Elegí quién cubre');
-  if (c.id === r.customer_id) fail(400, 'El que cubre tiene que ser otro chofer');
+  // El titular puede cubrir su propio día libre: ese día no le corre el alquiler y paga la tarifa de cubre (pedido de Rental Driver, 28/12).
+  const own = c.id === r.customer_id;
+  if (own && (from !== to || r.rest_weekday === null || r.rest_weekday !== parseLocal(`${from}T12:00`).getDay())) fail(400, 'El que cubre tiene que ser otro chofer, salvo en su día libre (un día por vez)');
   if (String(c.blocked_reason || '').trim()) fail(409, `Este cliente está bloqueado: ${c.blocked_reason}`);
   const clash = db.prepare('SELECT from_date, to_date FROM shift_covers WHERE reservation_id = ? AND from_date <= ? AND to_date >= ?').get(r.id, to, from);
   if (clash) fail(409, `Ya tiene un cubre del ${dmy(clash.from_date)} al ${dmy(clash.to_date)}`);
@@ -181,9 +183,9 @@ function addCover(db, id, input, userId) {
   const busy = db
     .prepare(
       `SELECT v.plate FROM reservations x JOIN vehicles v ON v.id = x.vehicle_id LEFT JOIN shift_covers k ON k.cover_id = x.id
-       WHERE x.customer_id = ? AND (x.shift IS NULL OR x.shift = ?) AND (x.status = 'en_curso' OR (k.from_date <= ? AND k.to_date >= ?))`,
+       WHERE x.customer_id = ? AND x.id <> ? AND (x.shift IS NULL OR x.shift = ?) AND (x.status = 'en_curso' OR (k.from_date <= ? AND k.to_date >= ?))`,
     )
-    .get(c.id, r.shift, to, from);
+    .get(c.id, r.id, r.shift, to, from);
   if (busy) fail(409, `${c.full_name} ya maneja ${busy.plate} en ese turno`);
   const { total, days } = coverTotal(s, from, to);
   tx(db, () => {
@@ -194,7 +196,7 @@ function addCover(db, id, input, userId) {
           `INSERT INTO reservations (code, customer_id, category_id, vehicle_id, pickup_branch_id, return_branch_id, pickup_at, return_at, status, source, days, total, notes, shift, created_by, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'finalizada', 'cubre', ?, ?, ?, ?, ?, ?)`,
         )
-        .run(code, c.id, r.category_id, r.vehicle_id, r.pickup_branch_id, r.return_branch_id, slot(r.shift, from).start, slot(r.shift, to).end, days, total, `Cubre a ${r.customer_name} (${r.code})`, r.shift, userId || null, nowLocal()).lastInsertRowid,
+        .run(code, c.id, r.category_id, r.vehicle_id, r.pickup_branch_id, r.return_branch_id, slot(r.shift, from).start, slot(r.shift, to).end, days, total, own ? `Maneja en su día libre (${r.code})` : `Cubre a ${r.customer_name} (${r.code})`, r.shift, userId || null, nowLocal()).lastInsertRowid,
     );
     db.prepare('INSERT INTO shift_covers (reservation_id, cover_id, from_date, to_date, created_by) VALUES (?, ?, ?, ?, ?)').run(r.id, cover, from, to, userId || null);
     const detail = `${c.full_name}, del ${dmy(from)} al ${dmy(to)}`;
