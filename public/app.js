@@ -1589,7 +1589,9 @@ on(/^\/caja$/, async (view) => {
   const TURNS = { manana: ['Mañana (de 00:00 a 12:00)', (h) => h < '12:00'], tarde: ['Tarde (de 12:00 a 00:00)', (h) => h >= '12:00'] };
   const branchName = () => (state.branches.find((b) => String(b.id) === String(state.branch)) || { name: 'Todas las sucursales' }).name;
   const load = async () => {
+    const asked = date + to;
     const got = await GET(`/cash?date=${date}&to=${to}${branchQS('&')}`);
+    if (asked !== date + to) return; // respuesta vieja: al tipear la fecha salen varios pedidos y uno lento pisaba el total con el de otro rango
     const rows = turn ? got.rows.filter((p) => TURNS[turn][1](p.at.slice(11, 16))) : got.rows;
     const sums = {};
     for (const p of rows) sums[p.method] = Math.round(((sums[p.method] || 0) + p.amount) * 100) / 100;
