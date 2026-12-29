@@ -4109,6 +4109,7 @@ function sendQuote(r) {
 /** Datos del voucher en texto plano, por secciones: los usan el PDF (contract-pdf.js) y el email. */
 function voucherLines(r) {
   const s = state.settings;
+  const q = r.pricing || {};
   const d = (v) => (v ? `${String(v).slice(8, 10)}/${String(v).slice(5, 7)}/${String(v).slice(0, 4)}` : '');
   const dt = (v) => (v ? `${d(v)} ${String(v).slice(11, 16)}` : '');
   const days = `${r.days} día${r.days === 1 ? '' : 's'}`;
