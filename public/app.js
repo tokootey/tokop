@@ -4443,7 +4443,7 @@ function catalogPhotoField(table, row, label, onChange = () => {}) {
       const file = e.target.files[0];
       if (!file) return;
       toast('Subiendo…');
-      const blob = await shrinkImage(file, 1000, 0.8); // se ve chica: 1000 px alcanzan y la página de reservas carga rápido
+      const blob = await shrinkImage(file, 800, 0.6); // se ve chica: 800 px alcanzan y la página de reservas carga rápido
       const res = await fetch(`/api/${table}/${row.id}/photo`, { method: 'POST', headers: { 'Content-Type': blob.type || file.type || 'application/octet-stream' }, credentials: 'same-origin', body: blob });
       if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'No se pudo subir la foto');
       done((await res.json()).photo, 'Foto guardada');
@@ -4457,21 +4457,21 @@ function catalogPhotoField(table, row, label, onChange = () => {}) {
 }
 
 /**
- * Achica las fotos antes de subirlas: 1600 px en el lado largo, JPEG 0,75 (~250 KB, se sigue viendo un rayón).
+ * Achica las fotos antes de subirlas: 1280 px en el lado largo, JPEG 0,6 (~100 KB; se sigue viendo un rayón y se lee un DNI).
  * Las del celular pesan varios MB y el servidor no acepta fotos de más de 1 MB. Los PDF van tal cual.
  */
-async function shrinkImage(file, max = 1600, quality = 0.75) {
+async function shrinkImage(file, max = 1280, quality = 0.6) {
   if (!/^image\/(jpeg|png|webp|heic|heif)$/.test(file.type) || !window.createImageBitmap) return file;
   try {
     const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
     const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
-    if (scale === 1 && file.size < 400 * 1024) return file;
+    if (scale === 1 && file.size < 150 * 1024) return file;
     const c = document.createElement('canvas');
     c.width = Math.round(bmp.width * scale);
     c.height = Math.round(bmp.height * scale);
     c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
     const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', quality));
-    return blob || file;
+    return blob && blob.size < file.size ? blob : file;
   } catch {
     return file;
   }
