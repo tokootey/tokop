@@ -285,6 +285,26 @@ function platformRoutes(platform, company) {
 }
 
 /**
+ * Anota en el registro del servidor las respuestas de más de 300 KB, para saber qué consume el ancho de banda
+ * (el hosting sólo muestra el total). Sin datos de clientes: tamaño, ruta y número de empresa.
+ */
+const HEAVY_BYTES = 300 * 1024;
+function heavyLog(req, res, next) {
+  const sock = req.socket;
+  const start = sock.bytesWritten;
+  // 'close' y no 'finish': una descarga cortada a la mitad también gastó ancho de banda.
+  res.on('close', () => {
+    // shortcut: mide antes de la compresión del hosting (el texto pesa menos al salir; fotos y videos, igual). Alcanza para ver cuál es la ruta pesada.
+    const bytes = sock.bytesWritten - start;
+    if (bytes < HEAVY_BYTES) return;
+    const m = String(req.get('cookie') || '').match(/(?:^|;\s*)rc_session=(\d+)\./);
+    // Los links de los clientes llevan un token en la dirección: no se anota.
+    console.log(`[respuesta pesada] ${Math.round(bytes / 1024)} KB ${res.statusCode} ${req.method} ${req.hostname}${req.path.replace(/[\w-]{20,}/g, ':token')} empresa=${m ? m[1] : '-'}`);
+  });
+  next();
+}
+
+/**
  * @param {object} [options]
  * @param {string} [options.uploadsDir] carpeta de fotos y documentos (por defecto, junto a la base de datos).
  * @param {object} [options.platform] registro de empresas (src/platform.js). Sin él, la app atiende una sola empresa
@@ -301,6 +321,7 @@ function createApp(db, options = {}) {
   trustProxy(app);
   app.use(httpsRedirect);
   app.use(securityHeaders);
+  app.use(heavyLog);
   // Las importaciones de planillas traen más datos: su cuerpo se lee recién después de verificar la sesión.
   const json = express.json({ limit: '1mb' });
   app.use((req, res, next) => (req.path.startsWith('/api/import/') ? next() : json(req, res, next)));
