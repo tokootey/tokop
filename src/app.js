@@ -291,6 +291,7 @@ function platformRoutes(platform, company) {
 const HEAVY_BYTES = 300 * 1024;
 function heavyLog(req, res, next) {
   const sock = req.socket;
+  if (!sock) return next(); // la demo del navegador no tiene conexión que medir
   const start = sock.bytesWritten;
   // 'close' y no 'finish': una descarga cortada a la mitad también gastó ancho de banda.
   res.on('close', () => {
@@ -431,4 +432,4 @@ function createApp(db, options = {}) {
   return app;
 }
 
-module.exports = { createApp, ensureAdmin };
+module.exports = { createApp, ensureAdmin, heavyLog };
