@@ -87,8 +87,7 @@ function companyApi(db, { uploadsDir, company, platform }) {
   app.use('/api/public/entrega', deliveryPublicRoutes(db, uploadsDir));
   // Aviso del banco: un cliente pagó su link. Del aviso sólo se toma el código del link; lo demás se le pregunta al banco.
   app.post('/api/public/pagos/neopayment', async (req, res) => {
-    const b = req.body || {};
-    await neopayment.settle(db, (b.metadatas && (b.metadatas.checkout_slug || b.metadatas.slug)) || b.slug);
+    await neopayment.settle(db, neopayment.noticeSlug(req.body));
     res.json({ ok: true });
   });
 
@@ -320,6 +319,7 @@ function createApp(db, options = {}) {
   const app = express();
   app.disable('x-powered-by');
   trustProxy(app);
+  app.use('/api/public/pagos/neopayment', neopayment.noticeLog); // antes de la redirección: un aviso por http también tiene que quedar anotado
   app.use(httpsRedirect);
   app.use(securityHeaders);
   app.use(heavyLog);

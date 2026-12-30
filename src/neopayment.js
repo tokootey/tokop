@@ -49,6 +49,26 @@ async function token(s) {
   return d.access_token;
 }
 
+/** El código del link que trae el aviso del banco. */
+const noticeSlug = (body) => {
+  const b = body || {};
+  return (b.metadatas && (b.metadatas.checkout_slug || b.metadatas.slug)) || b.slug;
+};
+
+/**
+ * Anota en el registro del servidor cada aviso que llega del banco y qué se le contestó: el banco avisa una sola vez
+ * y, sin esto, un cobro que no entró no deja rastro. Va antes de leer el cuerpo para anotar también el que no se puede leer.
+ * De lo que manda el banco, sólo los nombres de los campos y el código del link: ningún dato del cliente ni de su tarjeta.
+ */
+function noticeLog(req, res, next) {
+  res.on('close', () => {
+    const b = req.body && typeof req.body === 'object' ? req.body : {};
+    const seen = { respuesta: res.statusCode, metodo: req.method, host: req.hostname, empresa: req.query.empresa, tipo: req.get('content-type'), ip: req.get('cf-connecting-ip') || req.ip, link: noticeSlug(b), campos: Object.keys(b), metadatas: Object.keys(b.metadatas || {}) };
+    console.log(`[aviso del banco] ${JSON.stringify(seen).slice(0, 1000)}`);
+  });
+  next();
+}
+
 /**
  * Le pregunta al banco por un link de pago y anota los cobros aprobados que falten.
  * El aviso del banco no viene firmado: lo único que se le cree es el código del link; el estado y el importe se le preguntan al banco.
@@ -60,6 +80,9 @@ async function check(db, slug) {
   if (!own) fail(404, 'Pago inexistente');
   const checkout = (await call(s, 'GET', `/api/v2/checkout/${slug}`)).data;
   if (!checkout) fail(502, 'El banco contestó a medias. Probá de nuevo en un rato.'); // no es "inexistente": hay que volver a preguntar
+  // Sin esto, un pago con un estado que no se anota contesta "ok" y no se sabe por qué no entró.
+  const txs = (checkout.transactions || []).map((t) => `${t.id} ${t.type} ${t.status}${t.reversal_tx ? ' con reversa' : ''}`);
+  console.log(`[consulta al banco] ${JSON.stringify({ link: slug, reserva: own.code, referencia: (checkout.metadatas || {}).payment_reference, estado: checkout.status, transacciones: txs }).slice(0, 1000)}`);
   if (String((checkout.metadatas || {}).payment_reference || '') !== own.code) fail(404, 'Pago inexistente');
   const r = R.getReservation(db, own.id);
   for (const tx of checkout.transactions || []) {
@@ -167,4 +190,4 @@ async function cancelLink(db, r) {
   if (r.pay_slug && configured(s)) await call(s, 'GET', `/api/v2/checkout/${r.pay_slug}/cancel`);
 }
 
-module.exports = { cancelLink, configured, settle, link };
+module.exports = { cancelLink, configured, settle, link, noticeSlug, noticeLog };
