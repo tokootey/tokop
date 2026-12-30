@@ -146,3 +146,16 @@ test('reserva cancelada: el link abierto no se vuelve a entregar y se anula en e
     t.close();
   }
 });
+
+test('cancelar la reserva anula su link en el banco: el cliente ya no lo puede pagar', async () => {
+  const t = await setup();
+  try {
+    const r = t.app.reserve({ status: 'pendiente' });
+    await t.link(r);
+    require('../src/reservations').changeStatus(t.app.db, r.id, 'cancelada', 1);
+    for (let i = 0; i < 100 && t.bank.checkouts.get('Slug0001').status !== 'canceled'; i++) await new Promise((ok) => setTimeout(ok, 20));
+    assert.equal(t.bank.checkouts.get('Slug0001').status, 'canceled');
+  } finally {
+    t.close();
+  }
+});

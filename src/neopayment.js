@@ -161,4 +161,10 @@ async function makeLink(db, id, req, query) {
   return { url: d.payment_link, pending: r.balance.pending };
 }
 
-module.exports = { configured, settle, link };
+/** La reserva se canceló: su link deja de poder pagarse. */
+async function cancelLink(db, r) {
+  const s = getSettings(db);
+  if (r.pay_slug && configured(s)) await call(s, 'GET', `/api/v2/checkout/${r.pay_slug}/cancel`);
+}
+
+module.exports = { cancelLink, configured, settle, link };

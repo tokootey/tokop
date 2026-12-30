@@ -111,8 +111,11 @@ function pick(obj, fields) {
   return out;
 }
 
+const inTx = new WeakSet();
 function tx(db, fn) {
+  if (inTx.has(db)) return fn(); // ya dentro de otra: la de afuera confirma o deshace todo junto
   db.exec('BEGIN');
+  inTx.add(db);
   try {
     const result = fn();
     db.exec('COMMIT');
@@ -120,6 +123,8 @@ function tx(db, fn) {
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;
+  } finally {
+    inTx.delete(db);
   }
 }
 
