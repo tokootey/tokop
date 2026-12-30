@@ -778,6 +778,7 @@ function migrate(db) {
   // Cambio de auto con el alquiler en curso: km que el chofer ya hizo con los autos anteriores del mismo contrato.
   // Jornada de cada lectura de km (recuento por conductor de lunes a domingo); las lecturas de antes quedan sin jornada y no cuentan.
   if (!has('rental_km', 'day')) db.exec('ALTER TABLE rental_km ADD COLUMN day TEXT');
+  if (!has('rental_periods', 'discounted')) db.exec('ALTER TABLE rental_periods ADD COLUMN discounted REAL'); // lo que valía un día descontado, por si se vuelve a sumar
   if (!has('contracts', 'km_before')) db.exec('ALTER TABLE contracts ADD COLUMN km_before INTEGER NOT NULL DEFAULT 0');
   if (!has('customers', 'anonymized_at')) db.exec('ALTER TABLE customers ADD COLUMN anonymized_at TEXT');
   // Descuento en pesos (para redondear el total), además del porcentaje.

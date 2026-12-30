@@ -335,6 +335,11 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
     choferes.freeDays(db, rentalOf(req.params.id), req.body || {}, req.user.id);
     res.json(R.getReservation(db, req.params.id));
   });
+  // Sumar días: vuelve a cobrar días descontados o libres.
+  router.post('/reservations/:id/add-days', requireAdmin, (req, res) => {
+    choferes.restoreDays(db, rentalOf(req.params.id), req.body || {}, req.user.id);
+    res.json(R.getReservation(db, req.params.id));
+  });
   router.put('/reservations/:id/start', requireAdmin, (req, res) => {
     choferes.restart(db, req.params.id, (req.body || {}).start_at, req.user.id);
     res.json(R.getReservation(db, req.params.id));

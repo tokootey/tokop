@@ -665,6 +665,39 @@ test('descontar días (el auto estuvo roto): valen 0, bajan la deuda sin pasar p
   assert.equal(fixed.total, closed.total - 20000);
   assert.equal(fixed.contract.final_total, closed.contract.final_total - 20000);
   assert.equal(fixed.status, 'finalizada');
+  // Sumar días deshace el descuento, también finalizado.
+  assert.deepEqual(C.restoreDays(db, fixed, { from: '2026-11-08', reason: 'Lo trabajó' }, 1), { periods: 1, amount: 20000 });
+  const back = R.getReservation(db, r.id);
+  assert.deepEqual([back.total, back.contract.final_total], [closed.total, closed.contract.final_total]);
+});
+
+test('sumar días: los descontados vuelven a lo que valían, el día libre solo si se elige ese día', () => {
+  const { db, cat, vehicle, customer } = fleet();
+  for (const [k, v] of Object.entries({ rent_period: 'dia', pay_modes: '1' })) setSetting(db, k, v);
+  // Lunes 02/11 a domingo 08/11; libre los miércoles y otro precio de viernes a domingo.
+  const id = R.createReservation(db, { customer_id: customer, category_id: cat, vehicle_id: vehicle, pickup_at: '2026-11-02T07:00', return_at: '2026-11-09T07:00', status: 'confirmada', shift: 'manana', day_rate: 50000, weekend_rate: 60000, weekend_from: 5, rest_weekday: 3 }).id;
+  R.checkout(db, id, { vehicle_id: vehicle, out_at: '2026-11-02T07:00', out_km: 50000, out_fuel: 8 }, 1);
+  const get = () => R.getReservation(db, id);
+  const amounts = () => get().periods.map((p) => p.amount);
+  const week = [50000, 50000, 0, 50000, 60000, 60000, 60000];
+  assert.deepEqual(amounts(), week);
+  assert.throws(() => C.restoreDays(db, get(), { from: '2026-11-02', to: '2026-11-08', reason: 'x' }, 1), /No hay días/);
+  assert.throws(() => C.restoreDays(db, get(), { from: '2026-11-04' }, 1), /motivo/);
+
+  C.freeDays(db, get(), { from: '2026-11-03', to: '2026-11-06', reason: 'Roto' }, 1);
+  db.prepare('UPDATE reservations SET day_rate = 70000 WHERE id = ?').run(id); // cambió el precio en el medio
+  assert.deepEqual(C.restoreDays(db, get(), { from: '2026-11-02', to: '2026-11-08', reason: 'Andaba' }, 1), { periods: 3, amount: 160000 });
+  assert.deepEqual(amounts(), week, 'vuelven a lo que valían y el miércoles sigue libre');
+  assert.equal(get().total, 330000);
+  assert.equal(JSON.parse(get().log.find((l) => l.action === 'dias_sumados').detail).importe, 160000);
+
+  C.restoreDays(db, get(), { from: '2026-11-04', to: '2026-11-04', reason: 'Trabajó su día libre' }, 1);
+  assert.equal(amounts()[2], 70000);
+
+  // Descontado antes de que se guardara lo que valía: va a su precio.
+  db.prepare('UPDATE rental_periods SET amount = 0 WHERE reservation_id = ? AND n = 5').run(id);
+  C.restoreDays(db, get(), { from: '2026-11-06', to: '2026-11-07', reason: 'x' }, 1);
+  assert.equal(amounts()[4], 60000);
 });
 
 test('link de pagos del chofer: sube el comprobante, cuenta cuando la agencia lo confirma y el descuento de la semana se aplica solo', () => {

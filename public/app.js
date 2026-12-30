@@ -3739,6 +3739,23 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           reload();
         },
       ),
+    addDays: () =>
+      openModal(
+        'Sumar días',
+        `<p class="muted">Vuelve a cobrar los días que están en 0: los que descontaste, a lo que valían. Su día libre sigue sin cobrarse, salvo que elijas solo ese día.</p>${formHtml(
+          [
+            { name: 'from', label: 'Desde', type: 'date', required: true },
+            { name: 'to', label: 'Hasta', type: 'date', required: true },
+            { name: 'reason', label: 'Motivo', required: true, full: true },
+          ],
+          { from: localISO(new Date()).slice(0, 10), to: localISO(new Date()).slice(0, 10) },
+        )}`,
+        async (d) => {
+          await POST(`/reservations/${r.id}/add-days`, d);
+          toast('Días sumados');
+          reload();
+        },
+      ),
     restDay: () => restDayModal(r, reload),
     print: () => printContract(r),
     voucher: () => sendVoucher(r),
@@ -4345,6 +4362,7 @@ const LOG_LABEL = {
   cambio_auto: 'Cambio de auto',
   lectura_km: 'Lectura de km',
   dias_descontados: 'Días descontados',
+  dias_sumados: 'Días sumados',
   comprobante_subido: 'Comprobante de pago subido',
 };
 const DETAIL_KEY = { porcentaje: 'porcentaje', devolver: 'a devolver', pagado: 'pagado', regla: 'cancelación', factura: 'factura', modo: 'modo', status: 'estado', source: 'origen', contrato: 'contrato', km: 'km', combustible: 'combustible', cargos: 'cargos', km_devuelto: 'km al devolver', combustible_devuelto: 'combustible al devolver', km_salida: 'km del nuevo', combustible_salida: 'combustible del nuevo' };
@@ -4867,6 +4885,7 @@ function rentalCardHtml(r) {
       <button class="btn small" type="button" data-act="fine">Cargar multa</button>
       ${open ? '<button class="btn small" type="button" data-act="plan">Plan de pagos</button>' : ''}
       ${isAdmin() && r.periods.length && (open || r.status === 'finalizada') ? '<button class="btn small" type="button" data-act="freeDays">Descontar días</button>' : ''}
+      ${isAdmin() && r.periods.some((p) => !(p.amount > 0)) && (open || r.status === 'finalizada') ? '<button class="btn small" type="button" data-act="addDays">Sumar días</button>' : ''}
       ${open ? '<button class="btn small" type="button" data-act="km">Registrar km</button>' : ''}
       ${open ? '<button class="btn small" type="button" data-act="payProofs">Link de pagos del chofer</button>' : ''}
       ${open && choferesMode() ? '<button class="btn small" type="button" data-act="uploadProof">Subir comprobante</button>' : ''}
