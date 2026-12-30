@@ -95,7 +95,7 @@ function status(db, id) {
 function viewOf(db, r) {
   const s = getSettings(db);
   const now = nowLocal();
-  const at = choferes.chargeClock(s, now);
+  const at = choferes.chargeClock(s, now, r);
   const last = r.periods[r.periods.length - 1];
   const week = (r.discount_offers || []).find((o) => o.key === 'semana');
   const period = choferes.rentalPeriod(db, r, s);

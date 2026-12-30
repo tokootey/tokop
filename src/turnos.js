@@ -10,7 +10,7 @@ const { fail, fmtLocal, nowLocal, parseLocal, round2, toStamp, tx } = require('.
  * Calendario de asignaciones (ajuste shift_board, choferes por turnos): quién tiene cada auto de día y de noche,
  * con lo que se hace desde ahí: pasar a un chofer de turno, ponerle un cubre y darlo de baja.
  */
-const HOURS = { manana: ['07:00', '19:00'], noche: ['19:00', '07:00'] }; // [empieza, termina] (de noche termina al día siguiente)
+const { HOURS } = choferes;
 const SHIFT_TEXT = { manana: 'día', noche: 'noche' };
 const addDay = (day, n = 1) => {
   const d = parseLocal(`${day}T00:00`);
@@ -122,7 +122,7 @@ function moveShift(db, id, input, userId, now = nowLocal()) {
     choferes.syncReservation(db, r.id);
     R.log(db, r.id, userId, 'turno_cambiado', `Pasa al turno ${SHIFT_TEXT[shift]} desde el ${dmy(day)}`);
   });
-  choferes.renew(db, r.id, choferes.chargeClock(s, now), userId);
+  choferes.renew(db, r.id, choferes.chargeClock(s, now, { shift }), userId);
   return R.getReservation(db, r.id);
 }
 

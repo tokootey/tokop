@@ -34,7 +34,7 @@ const { dueToday } = P;
 
 /** Las líneas de saldo de los dos mensajes. */
 function balanceLines(r, s, now) {
-  const at = choferes.chargeClock(s, now);
+  const at = choferes.chargeClock(s, now, r);
   const today = dueToday(r, now, at);
   if (r.balance.pending < -0.005) return [`Estás al día y tenés saldo a favor: ${money(s, -r.balance.pending)}.`];
   if (r.balance.pending <= 0.005) return ['Estás al día. ¡Gracias!'];
@@ -76,7 +76,7 @@ async function sendDue(db, { address, slug } = {}, now = nowLocal()) {
   for (const row of rows) {
     const from = minutes(timeOf(s, row.shift));
     if (nowMin < from || nowMin >= from + WINDOW_MIN) continue;
-    const at = choferes.chargeClock(s, now);
+    const at = choferes.chargeClock(s, now, row);
     choferes.renew(db, row.id, at);
     const r = R.getReservation(db, row.id);
     if (dueToday(r, now, at) <= 0.005) continue;
