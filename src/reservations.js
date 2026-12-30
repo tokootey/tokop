@@ -249,6 +249,7 @@ function createReservation(db, input, userId) {
     let pricing = quote;
     let total = quote.total;
     if (data.price_override !== undefined && data.price_override !== null && data.price_override !== '') {
+      if (!(Number(data.price_override) >= 0) || !Number.isFinite(Number(data.price_override))) fail(400, 'El precio final tiene que ser un número mayor o igual a 0');
       total = round2(data.price_override);
       pricing = { ...quote, source: data.source && data.source !== 'manual' ? data.source : 'acordado', calculated_total: quote.total, total };
     }
@@ -335,7 +336,7 @@ function updateReservation(db, id, input, userId) {
     const quote = computeQuote(db, { ...data, exclude_reservation_id: current.id, dynamic_pct: sameTrip ? (current.pricing && current.pricing.dynamic_pct) || 0 : undefined });
     const agreed = input.price_override;
     const hasAgreed = agreed !== undefined && agreed !== null && agreed !== '';
-    if (hasAgreed && !(Number(agreed) >= 0)) fail(400, 'El precio final tiene que ser un número mayor o igual a 0');
+    if (hasAgreed && (!(Number(agreed) >= 0) || !Number.isFinite(Number(agreed)))) fail(400, 'El precio final tiene que ser un número mayor o igual a 0');
     const keepExternalPrice = current.pricing && current.pricing.calculated_total !== undefined && input.recalculate !== true;
     const total = hasAgreed ? round2(agreed) : keepExternalPrice ? current.total : quote.total;
     const pricing = hasAgreed
@@ -399,6 +400,13 @@ function changeStatus(db, id, status, userId, detail) {
   if (status === 'pendiente' || (status === 'confirmada' && pendingFree(db))) assertAvailability(db, r, r.id);
   db.prepare('UPDATE reservations SET status = ?, updated_at = ? WHERE id = ?').run(status, nowLocal(), r.id);
   log(db, r.id, userId, status, detail);
+  // El link de pago del banco deja de servir: si no, el cliente todavía podría pagar una reserva cancelada.
+  // shortcut: se anula sin esperar al banco; si falla (lo están pagando, banco caído) queda en el registro del servidor y el pago, si entra, se anota igual.
+  if ((status === 'cancelada' || status === 'no_show') && r.pay_slug) {
+    require('./neopayment') // acá y no arriba: neopayment usa este módulo
+      .cancelLink(db, r)
+      .catch((e) => console.error(`No se pudo anular el link de pago de ${r.code}:`, e.message));
+  }
   // Al cancelar (o si no se presentó) queda registrado cuánto corresponde devolver según la política de la empresa.
   let refund = null;
   if (status === 'cancelada' || status === 'no_show') {
@@ -709,7 +717,7 @@ function checkoutCheck(db, r, input, userId) {
 
   const outKm = input.out_km !== undefined && input.out_km !== '' ? Number(input.out_km) : vehicle.km;
   const outFuel = input.out_fuel !== undefined && input.out_fuel !== '' ? Number(input.out_fuel) : vehicle.fuel;
-  if (outKm < vehicle.km) fail(400, `El km de salida no puede ser menor al registrado (${vehicle.km})`);
+  if (!(outKm >= vehicle.km) || !Number.isFinite(outKm)) fail(400, `El km de salida tiene que ser un número, no menor al registrado (${vehicle.km})`);
   if (!(outFuel >= 0 && outFuel <= 8)) fail(400, 'Combustible: valor entre 0 y 8 (octavos)');
   return { vehicleId, outKm, outFuel };
 }
@@ -798,45 +806,49 @@ function checkin(db, id, input, userId) {
   let { r } = checked;
   // Choferes: el período en que lo devuelve se cobra entero, y los km se controlan contra los de todos los períodos.
   const byPeriods = r.periods.length > 0;
-  if (byPeriods) {
-    // Con la misma tolerancia de horas que el alquiler por días: devolverlo un rato tarde no abre otra semana.
-    const grace = Number(getSettings(db).grace_hours) || 0;
-    choferes.renew(db, r.id, fmtLocal(new Date(parseLocal(inAt).getTime() - grace * 3600000)), userId);
-    choferes.kmReading(db, r, inKm, userId, inAt);
-    r = getReservation(db, r.id);
-  }
-  const charges = computeReturnCharges(db, r, r.contract, { ...input, in_km: inKm, in_fuel: inFuel, in_at: inAt }, { byPeriods });
-  if (r.shift_km) charges.km_driven = r.shift_km.total; // con turnos, los del chofer y no los del auto
-  const finalTotal = round2(r.total + charges.total);
-  const inPanapass = balanceOf(input.in_panapass);
-  const returnBranch = input.return_branch_id || r.return_branch_id || r.pickup_branch_id;
+  // Todo o nada: si la devolución falla (Panapass mal escrito, auto que ya salió), los períodos renovados y los km cobrados también se deshacen.
+  const charges = tx(db, () => {
+    if (byPeriods) {
+      // Con la misma tolerancia de horas que el alquiler por días: devolverlo un rato tarde no abre otra semana.
+      const grace = Number(getSettings(db).grace_hours) || 0;
+      choferes.renew(db, r.id, fmtLocal(new Date(parseLocal(inAt).getTime() - grace * 3600000)), userId);
+      choferes.kmReading(db, r, inKm, userId, inAt);
+      r = getReservation(db, r.id);
+    }
+    const charges = computeReturnCharges(db, r, r.contract, { ...input, in_km: inKm, in_fuel: inFuel, in_at: inAt }, { byPeriods });
+    if (r.shift_km) charges.km_driven = r.shift_km.total; // con turnos, los del chofer y no los del auto
+    const finalTotal = round2(r.total + charges.total);
+    const inPanapass = balanceOf(input.in_panapass);
+    const returnBranch = input.return_branch_id || r.return_branch_id || r.pickup_branch_id;
 
-  tx(db, () => {
-    const damages = { ...(r.contract.damages || {}), in: input.damages || [] };
-    db.prepare(
-      `UPDATE contracts SET in_at=?, in_km=?, in_fuel=?, in_panapass=?, in_notes=?, in_user=?, damages=?, charges=?, final_total=? WHERE id=?`,
-    ).run(inAt, inKm, inFuel, inPanapass, input.in_notes || null, userId || null, JSON.stringify(damages), JSON.stringify(charges), finalTotal, r.contract.id);
-    db.prepare("UPDATE reservations SET status = 'finalizada', return_branch_id = ?, updated_at = ? WHERE id = ?").run(returnBranch, nowLocal(), r.id);
-    // Recibido sin inspección y ya entregado a otro cliente (siga afuera o haya vuelto, con más km): la inspección tardía no pisa el km ni el estado del auto.
-    const now = db.prepare('SELECT status, km FROM vehicles WHERE id = ?').get(r.vehicle_id);
-    const outAgain = Boolean(r.contract.received_at) && (now.status === 'alquilado' || now.km > inKm);
-    if (outAgain && input.send_to_maintenance) fail(409, 'El auto ya salió con otro contrato: no se puede mandar al taller desde acá');
-    if (!outAgain) {
-      // Con turnos, si el otro chofer sigue con el auto, queda alquilado.
-      const nextStatus = statusOnReturn(db, r.vehicle_id, r.id, input.send_to_maintenance, inAt);
-      // Devuelto en un punto de entrega (aeropuerto): el auto no queda ahí, sigue en su sucursal.
-      const stays = (db.prepare('SELECT pickup_only FROM branches WHERE id = ?').get(returnBranch) || {}).pickup_only ? null : returnBranch;
-      db.prepare('UPDATE vehicles SET status = ?, km = ?, fuel = ?, branch_id = COALESCE(?, branch_id), panapass = COALESCE(?, panapass) WHERE id = ?').run(nextStatus, inKm, inFuel, stays, inPanapass, r.vehicle_id);
-    }
-    if (input.send_to_maintenance) {
-      db.prepare("INSERT INTO maintenance (vehicle_id, kind, description, start_date, km, status) VALUES (?, 'reparacion', ?, ?, ?, 'abierto')").run(
-        r.vehicle_id,
-        input.in_notes || `Ingreso a taller tras devolución ${r.code}`,
-        inAt.slice(0, 10),
-        inKm,
-      );
-    }
-    log(db, r.id, userId, 'devuelto', { km: inKm, combustible: inFuel, cargos: charges.total });
+    tx(db, () => {
+      const damages = { ...(r.contract.damages || {}), in: input.damages || [] };
+      db.prepare(
+        `UPDATE contracts SET in_at=?, in_km=?, in_fuel=?, in_panapass=?, in_notes=?, in_user=?, damages=?, charges=?, final_total=? WHERE id=?`,
+      ).run(inAt, inKm, inFuel, inPanapass, input.in_notes || null, userId || null, JSON.stringify(damages), JSON.stringify(charges), finalTotal, r.contract.id);
+      db.prepare("UPDATE reservations SET status = 'finalizada', return_branch_id = ?, updated_at = ? WHERE id = ?").run(returnBranch, nowLocal(), r.id);
+      // Recibido sin inspección y ya entregado a otro cliente (siga afuera o haya vuelto, con más km): la inspección tardía no pisa el km ni el estado del auto.
+      const now = db.prepare('SELECT status, km FROM vehicles WHERE id = ?').get(r.vehicle_id);
+      const outAgain = Boolean(r.contract.received_at) && (now.status === 'alquilado' || now.km > inKm);
+      if (outAgain && input.send_to_maintenance) fail(409, 'El auto ya salió con otro contrato: no se puede mandar al taller desde acá');
+      if (!outAgain) {
+        // Con turnos, si el otro chofer sigue con el auto, queda alquilado.
+        const nextStatus = statusOnReturn(db, r.vehicle_id, r.id, input.send_to_maintenance, inAt);
+        // Devuelto en un punto de entrega (aeropuerto): el auto no queda ahí, sigue en su sucursal.
+        const stays = (db.prepare('SELECT pickup_only FROM branches WHERE id = ?').get(returnBranch) || {}).pickup_only ? null : returnBranch;
+        db.prepare('UPDATE vehicles SET status = ?, km = ?, fuel = ?, branch_id = COALESCE(?, branch_id), panapass = COALESCE(?, panapass) WHERE id = ?').run(nextStatus, inKm, inFuel, stays, inPanapass, r.vehicle_id);
+      }
+      if (input.send_to_maintenance) {
+        db.prepare("INSERT INTO maintenance (vehicle_id, kind, description, start_date, km, status) VALUES (?, 'reparacion', ?, ?, ?, 'abierto')").run(
+          r.vehicle_id,
+          input.in_notes || `Ingreso a taller tras devolución ${r.code}`,
+          inAt.slice(0, 10),
+          inKm,
+        );
+      }
+      log(db, r.id, userId, 'devuelto', { km: inKm, combustible: inFuel, cargos: charges.total });
+    });
+    return charges;
   });
   let updated = getReservation(db, r.id);
   // Agencias con contratos pendientes (funciones en prueba o controles estrictos): con saldo sin cobrar, o si el operador lo deja pendiente (daños, faltantes), el contrato no se cierra todavía.
@@ -1028,7 +1040,7 @@ function addPayment(db, id, input, userId) {
   if (!r) fail(404, 'Reserva inexistente');
   const at = paidAt(db, input.paid_at);
   const amount = Number(input.amount);
-  if (!(amount > 0)) fail(400, 'Importe inválido');
+  if (!(amount > 0) || !Number.isFinite(amount)) fail(400, 'Importe inválido'); // "1e999" es Infinity: rompía el saldo
   // Ajuste split_payments: el check-in con tarjeta de crédito es una garantía aparte, que no es plata cobrada.
   const auto = paymentTools(db) && getSettings(db).split_payments === '1' && !r.periods.length;
   const checkin = auto && [true, 1, '1'].includes(input.checkin);
