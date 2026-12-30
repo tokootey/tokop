@@ -105,13 +105,13 @@ function publicRoutes(db, { publicQuery = '' } = {}) {
   });
 
   router.get('/reservations/:code', (req, res) => {
-    const r = getReservation(db, req.params.code) || findByExternal(req.params.code);
+    const r = findReservation(req.params.code);
     if (!r) fail(404, 'Reserva inexistente');
     res.json(publicView(r));
   });
 
   router.post('/reservations/:code/cancel', (req, res) => {
-    const r = getReservation(db, req.params.code) || findByExternal(req.params.code);
+    const r = findReservation(req.params.code);
     if (!r) fail(404, 'Reserva inexistente');
     res.json(publicView(changeStatus(db, r.id, 'cancelada', null, (req.body && req.body.reason) || 'Cancelada desde el cotizador')));
   });
@@ -122,7 +122,7 @@ function publicRoutes(db, { publicQuery = '' } = {}) {
    */
   router.post('/payments', (req, res) => {
     const b = req.body || {};
-    const r = b.code ? getReservation(db, b.code) || findByExternal(b.code) : null;
+    const r = b.code ? findReservation(b.code) : null;
     if (!r) fail(404, 'Reserva inexistente');
     const reference = String(b.reference || '').trim().slice(0, 120);
     if (!reference) fail(400, 'reference es obligatorio: el número de operación del pago');
@@ -143,8 +143,11 @@ function publicRoutes(db, { publicQuery = '' } = {}) {
     res.status(result.duplicated ? 200 : 201).json({ ...result, ...(card_url ? { card_url } : {}) });
   });
 
-  function findByExternal(externalId) {
-    const row = db.prepare('SELECT id FROM reservations WHERE external_id = ? ORDER BY id DESC LIMIT 1').get(String(externalId));
+  // Por código o id externo, nunca por el número interno: un id externo "15" no es la reserva 15 de otro cliente.
+  function findReservation(key) {
+    const k = String(key);
+    const row =
+      db.prepare('SELECT id FROM reservations WHERE code = ?').get(k) || db.prepare('SELECT id FROM reservations WHERE external_id = ? ORDER BY id DESC LIMIT 1').get(k);
     return row ? getReservation(db, row.id) : null;
   }
 

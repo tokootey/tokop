@@ -87,6 +87,8 @@ function webformRoutes(db, { publicQuery = '' } = {}) {
     const payload = clean(req.body);
     if (payload._gotcha) return reply(req, res, settings, 200, true, {});
     delete payload._gotcha;
+    // Un formulario multipart (o vacío) llega sin campos legibles: decir "recibimos tu solicitud" la perdería sin aviso.
+    if (!Object.keys(payload).length) return reply(req, res, settings, 400, false, { error: 'No llegó ningún dato del formulario' });
 
     let result;
     try {

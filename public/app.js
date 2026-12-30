@@ -241,6 +241,22 @@ function formData(form) {
   return out;
 }
 
+/** Enviar un formulario una sola vez: ni mientras se guarda ni después de guardado (`fn` devuelve true). Un doble toque cargaba dos reservas. */
+function onSubmitOnce(form, fn) {
+  let busy = false;
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    busy = true;
+    let saved;
+    try {
+      saved = await fn(e);
+    } finally {
+      busy = saved === true;
+    }
+  });
+}
+
 /* ---------- Modal ---------- */
 function openModal(title, html, onSubmit, { wide = false } = {}) {
   $('#modal-title').textContent = title;
@@ -1966,8 +1982,7 @@ on(/^\/reservas\/completa(?:\?(.*))?$/, async (view, query) => {
   }
   syncHotel();
 
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  onSubmitOnce(form, async (e) => {
     const status = e.submitter ? e.submitter.dataset.status : 'pendiente';
     // Todo lo que falta, junto, debajo de cada parte (no de a un aviso por vez).
     const missing = [!sel.category_id && ['cats', 'Elegí una categoría.'], !sel.customer_id && !preName && ['cust-selected', 'Elegí o cargá un cliente.']].filter(Boolean);
@@ -2002,6 +2017,7 @@ on(/^\/reservas\/completa(?:\?(.*))?$/, async (view, query) => {
     };
     const r = await run(() => POST('/reservations', body), 'Reserva creada');
     location.hash = `#/reservas/${r.id}${status === 'confirmada' ? '?accion=voucher' : ''}`;
+    return true;
   });
 
   await refresh();
@@ -2634,8 +2650,8 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
     set();
     load();
   });
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  let created = null; // cliente cargado en un intento que no llegó a reservar: al reintentar se usa ese
+  onSubmitOnce(form, async (e) => {
     const send = Boolean(e.submitter && e.submitter.dataset.send);
     await lookup();
     const c = cars.find((x) => x.id === sel.vehicle);
@@ -2660,12 +2676,12 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
     // Sin documento, si ya existe un cliente con ese WhatsApp se usa ese (así no se duplica).
     const digits = phone.replace(/\D/g, '');
     let customer = known;
-    if (!customer && !docKey(doc) && digits.length >= 6) {
+    if (!customer && !created && !docKey(doc) && digits.length >= 6) {
       const found = await GET(`/customers?q=${encodeURIComponent(digits.slice(-6))}`).catch(() => []);
       customer = found.find((x) => String(x.phone || '').replace(/\D/g, '') === digits) || null;
     }
     const r = await run(async () => {
-      if (!customer) customer = await POST('/customers', { full_name: name, phone, doc_number: doc || undefined });
+      if (!customer) customer = created = created ? await PUT(`/customers/${created.id}`, { full_name: name, phone, doc_number: doc || null }) : await POST('/customers', { full_name: name, phone, doc_number: doc || undefined });
       // El WhatsApp es un dato de contacto: si cambió, se actualiza en el cliente de siempre.
       else if (known && ((phone && phone !== (known.phone || '')) || (doc && !known.doc_number))) await PUT(`/customers/${known.id}`, { ...(phone ? { phone } : {}), ...(known.doc_number ? {} : { doc_number: doc }) });
       // Sucursal: la elegida como lugar de entrega; con hotel, de la que sale el auto (o la única).
@@ -2691,6 +2707,7 @@ on(/^\/reservas\/nueva(?:\?(.*))?$/, async (view, query) => {
     // Sin mandar: al calendario, con la reserva nueva resaltada (el calendario arranca el día antes de la salida).
     if (!send) planningFrom = addDays(new Date(from.getFullYear(), from.getMonth(), from.getDate()), -1);
     location.hash = r.hotel_missing ? `#/reservas/${r.id}` : send ? `#/reservas/${r.id}?accion=voucher` : `#/planning?r=${r.id}`;
+    return true;
   });
   set();
   await load();
@@ -4699,7 +4716,7 @@ async function openDocuments(customerId, name) {
   );
   $$('[data-open]', box).forEach((b) => b.addEventListener('click', () => run(() => blobOf(b.dataset.open)).then((blob) => window.open(URL.createObjectURL(blob), '_blank', 'noopener'))));
   $$('[data-up]', box).forEach((input) =>
-    input.addEventListener('change', async () => {
+    input.addEventListener('change', () => run(async () => {
       const f = input.files[0];
       if (!f) return;
       const kind = input.closest('[data-kind]').dataset.kind;
@@ -4720,7 +4737,7 @@ async function openDocuments(customerId, name) {
       if (!res.ok) return toast((await res.json().catch(() => ({}))).error || 'No se pudo subir', true);
       toast('Guardado');
       openDocuments(customerId, name);
-    }),
+    })),
   );
   $$('[data-del]', box).forEach((b) =>
     b.addEventListener('click', async () => {
@@ -5002,13 +5019,13 @@ async function printContract(r) {
     ...(agreedRows(r) ? agreedRows(r).map(([k, v]) => [esc(k), v]) : [
     q.base !== undefined ? [`Alquiler ${baseLabel(q, r.days)}`, money(q.base)] : null,
     q.season_extra ? ['Recargo de temporada', money(q.season_extra)] : null,
-    q.promo_discount ? [`Promoción: ${q.promo.name}`, '−' + money(q.promo_discount)] : null,
+    q.promo_discount ? [`Promoción: ${esc(q.promo.name)}`, '−' + money(q.promo_discount)] : null,
     ...(q.extras || []).map((x) => [esc(x.name) + (x.quantity > 1 ? ` ×${esc(x.quantity)}` : ''), money(x.amount)]),
     q.one_way_fee ? ['Devolución en otro lugar', money(q.one_way_fee)] : null,
     q.young_driver_fee ? [`Conductor menor de ${esc(q.young_driver_age)} años`, money(q.young_driver_fee)] : null,
     q.after_hours_fee ? ['Fuera de hora', money(q.after_hours_fee)] : null,
     q.no_deposit_fee ? ['Sin depósito', money(q.no_deposit_fee)] : null,
-    ...(q.branch_fees || []).map((b) => [`Recargo ${b.name}`, money(b.amount)]),
+    ...(q.branch_fees || []).map((b) => [`Recargo ${esc(b.name)}`, money(b.amount)]),
     q.extra_hours_fee ? [`Horas adicionales (${q.extra_hours})`, money(q.extra_hours_fee)] : null,
     q.discount ? [`Descuento${q.discount_pct ? ` ${esc(q.discount_pct)}%` : ''}`, '−' + money(q.discount)] : null,
     ...taxRows(q).map(([k, v]) => [esc(k), v]),
@@ -7724,7 +7741,7 @@ on(/^\/empresas$/, async (view) => {
   const card = (c) => `<article class="agency" data-id="${c.id}">
       <div class="agency-top">
         <span class="agency-ic" aria-hidden="true">${c.logo ? `<img src="${esc(c.logo)}" alt="">` : ICON.building}</span>
-        <div class="agency-name"><b>${esc(c.name)}</b><small>${L('Alta', 'Created')} ${fmtD(c.created_at)}${c.business_mode === 'choferes' ? ` · ${L('Autos para trabajo', 'Work cars')}` : ''}</small></div>
+        <div class="agency-name"><b>${esc(c.name)}</b><small>${L('Alta', 'Created')} ${fmtD(stampLocal(c.created_at))}${c.business_mode === 'choferes' ? ` · ${L('Autos para trabajo', 'Work cars')}` : ''}</small></div>
         <span class="st wait" data-status>${c.address ? L('Revisando…', 'Checking…') : L('Sin dirección', 'No address')}</span>
       </div>
       <div class="agency-addr">${
@@ -9245,8 +9262,10 @@ async function docsPage() {
     if (!d.no_drive && !done.has('carnet_dorso')) return void (status.textContent = L('Falta la foto del dorso de tu licencia de conducir.', 'The photo of the back of your driver license is missing.'));
     if (!done.has('dni_frente') && !done.has('pasaporte')) return void (status.textContent = L('Falta la foto de tu cédula o de tu pasaporte.', 'The photo of your ID card or passport is missing.'));
     const body = Object.fromEntries(d.missing.map((f) => [f, form[f].value.trim()]));
-    const res = await fetch(url + empresaQuery(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    if (!res.ok) return void (status.textContent = (await res.json().catch(() => ({}))).error || L('No se pudo guardar. Probá de nuevo.', 'Could not save. Please try again.'));
+    const failed = L('No se pudo guardar. Probá de nuevo.', 'Could not save. Please try again.');
+    // Sin conexión, fetch falla sin respuesta: también hay que avisarle.
+    const res = await fetch(url + empresaQuery(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
+    if (!res || !res.ok) return void (status.textContent = (res && (await res.json().catch(() => ({}))).error) || failed);
     form.outerHTML = `<div class="card pub-done"><div class="pub-ok" aria-hidden="true">✓</div><h1>${L('¡Listo! Recibimos tus datos', 'Done! We received your details')}</h1><p class="muted">${L(`${esc(d.company)} ya tiene todo para entregarte el auto.`, `${esc(d.company)} has everything needed to hand over the car.`)}</p></div>`;
   });
 }
