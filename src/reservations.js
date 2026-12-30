@@ -85,6 +85,9 @@ function getReservation(db, id) {
     r.files.push(...shared);
   }
   r.balance = balance(r);
+  // Alquiler a chofer en curso: lo que debe hasta hoy, sin los días de la semana que todavía no empezaron.
+  const now = nowLocal();
+  r.balance.due_today = r.status === 'en_curso' && r.periods && r.periods.length ? choferes.dueToday(r, now, choferes.chargeClock(getSettings(db), now)) : r.balance.pending;
   r.discount_offers = choferes.discountOffers(db, r);
   r.log = db
     .prepare('SELECT l.*, u.name AS user_name FROM reservation_log l LEFT JOIN users u ON u.id = l.user_id WHERE reservation_id = ? ORDER BY l.id')
@@ -718,6 +721,7 @@ function checkoutCheck(db, r, input, userId) {
   const outKm = input.out_km !== undefined && input.out_km !== '' ? Number(input.out_km) : vehicle.km;
   const outFuel = input.out_fuel !== undefined && input.out_fuel !== '' ? Number(input.out_fuel) : vehicle.fuel;
   if (!(outKm >= vehicle.km) || !Number.isFinite(outKm)) fail(400, `El km de salida tiene que ser un número, no menor al registrado (${vehicle.km})`);
+  if (r.shift) choferes.kmJump(vehicle.km, outKm);
   if (!(outFuel >= 0 && outFuel <= 8)) fail(400, 'Combustible: valor entre 0 y 8 (octavos)');
   return { vehicleId, outKm, outFuel };
 }
@@ -813,6 +817,7 @@ function checkin(db, id, input, userId) {
       const grace = Number(getSettings(db).grace_hours) || 0;
       choferes.renew(db, r.id, fmtLocal(new Date(parseLocal(inAt).getTime() - grace * 3600000)), userId);
       choferes.kmReading(db, r, inKm, userId, inAt);
+      if (r.shift) choferes.chargeKmReturn(db, r, inAt);
       r = getReservation(db, r.id);
     }
     const charges = computeReturnCharges(db, r, r.contract, { ...input, in_km: inKm, in_fuel: inFuel, in_at: inAt }, { byPeriods });
@@ -933,6 +938,7 @@ function changeVehicle(db, id, input, userId) {
   if (!(inFuel >= 0 && inFuel <= 8)) fail(400, 'Combustible: valor entre 0 y 8 (octavos)');
   const outKm = input.out_km !== undefined && input.out_km !== '' ? Number(input.out_km) : v.km;
   if (!(outKm >= v.km)) fail(400, `El km del auto nuevo no puede ser menor al registrado (${v.km})`);
+  if (r.shift) choferes.kmJump(v.km, outKm);
   const outFuel = input.out_fuel !== undefined && input.out_fuel !== '' ? Number(input.out_fuel) : v.fuel;
   if (!(outFuel >= 0 && outFuel <= 8)) fail(400, 'Combustible: valor entre 0 y 8 (octavos)');
   const at = nowLocal();
@@ -955,9 +961,10 @@ function changeVehicle(db, id, input, userId) {
       );
     }
     db.prepare("UPDATE vehicles SET status = 'alquilado', km = ?, fuel = ? WHERE id = ?").run(outKm, outFuel, vehicleId);
-    // Otra categoría: el precio ya cobrado no cambia; las renovaciones siguientes van con el precio del auto nuevo.
+    // Otra categoría: el precio ya cobrado no cambia; las renovaciones siguientes (y con turnos, los días que faltan de la semana) van con el precio del auto nuevo.
     db.prepare('UPDATE reservations SET vehicle_id = ?, category_id = ?, updated_at = ? WHERE id = ?').run(vehicleId, v.category_id, at, r.id);
     if (v.category_id !== r.category_id && !r.periods.length) db.prepare('UPDATE reservations SET pricing = ? WHERE id = ?').run(JSON.stringify(keepPrice(r)), r.id);
+    if (r.shift && r.periods.length) choferes.repriceDays(db, r, vehicleId, v.category_id, at);
     const fotos = (input.file_ids || []).length;
     log(db, r.id, userId, 'cambio_auto', { devuelve: oldPlate, km_devuelto: inKm, combustible_devuelto: inFuel, taller: input.send_to_maintenance ? 'sí' : undefined, lleva: v.plate, km_salida: outKm, combustible_salida: outFuel, fotos, notas: String(input.notes || '').trim().slice(0, 300) || undefined });
   });

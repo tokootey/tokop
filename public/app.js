@@ -2839,7 +2839,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
   if (!choferesMode() && r.status === 'en_curso') actions.push(`<button class="btn" data-act="returnPhotos">${ICON.send}Fotos de la devolución</button>`);
   // Saldo a cobrar a la vista, con el importe: un toque abre el cobro ya completado.
   if (['confirmada', 'en_curso', 'finalizada'].includes(r.status) && r.balance.pending > 0)
-    actions.push(`<button class="btn ${r.status === 'finalizada' ? 'primary' : ''}" data-act="pay">${ICON.money}Cobrar ${money(r.balance.pending)}</button>`);
+    actions.push(`<button class="btn ${r.status === 'finalizada' ? 'primary' : ''}" data-act="pay">${ICON.money}Cobrar${r.balance.due_today > 0 ? ` ${money(r.balance.due_today)}` : ''}</button>`);
   if ((state.settings.payment_link_url || state.settings.pay_gateway) && ['pendiente', 'confirmada'].includes(r.status) && r.balance.pending > 0) actions.push(`<button class="btn" data-act="payLink">${ICON.send}Mandar link de pago</button>`);
   if (['pendiente', 'confirmada'].includes(r.status) && !choferesMode()) more.push('<button data-act="docsLink">Pedirle datos y fotos del carnet</button>');
   if (depositLinkDue(r)) r.balance.pending > 0 ? more.push('<button data-act="depositLink">Mandar link de garantía</button>') : actions.push(`<button class="btn primary" data-act="depositLink">${ICON.send}Mandar link de garantía</button>`);
@@ -2961,7 +2961,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         <dl class="info">
           <dt>Total a cobrar</dt><dd><b>${money(r.balance.due)}</b></dd>
           <dt>Pagado</dt><dd>${money(r.balance.paid)}</dd>
-          <dt>Saldo</dt><dd><b class="${r.balance.pending > 0 ? 'error' : ''}">${money(r.balance.pending)}</b></dd>
+          ${r.balance.due_today < r.balance.pending - 0.005 ? `<dt>Debe hasta hoy</dt><dd><b class="${r.balance.due_today > 0 ? 'error' : ''}">${money(r.balance.due_today)}</b></dd><dt>Con lo que falta de la semana</dt><dd>${money(r.balance.pending)}</dd>` : `<dt>Saldo</dt><dd><b class="${r.balance.pending > 0 ? 'error' : ''}">${money(r.balance.pending)}</b></dd>`}
           <dt>Garantía retenida</dt><dd>${money(r.balance.deposit_held)} <small class="muted">(sugerida ${money(r.deposit)})</small></dd>
           ${r.balance.deposit_checkin > 0 ? `<dt>De eso, check-in</dt><dd>${money(r.balance.deposit_checkin)} <small class="muted">(tarjeta de crédito, no entra en la caja)</small></dd>` : ''}
         </dl>
@@ -3189,7 +3189,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       const car = (v) => `${v.plate} · ${v.brand} ${v.model} · ${num(v.km)} km${v.category_name ? ` · ${v.category_name}` : ''}`;
       openModal(
         `Cambiar de auto · ${r.code}`,
-        `<p class="muted">El chofer devuelve ${esc(r.vehicle_plate)} y se lleva otro. El alquiler, el contrato, los pagos y su cuenta siguen igual; los km que hizo con este auto se le siguen contando.</p>${formHtml(
+        `<p class="muted">El chofer devuelve ${esc(r.vehicle_plate)} y se lleva otro. El alquiler, el contrato, los pagos y su cuenta siguen igual; los km que hizo con este auto se le siguen contando.${r.shift ? ' Los días que ya usó quedan al precio de este auto; los que faltan, al del auto nuevo.' : ''}</p>${formHtml(
           [
             { type: 'html', html: `<h3 class="full">Auto que devuelve: ${esc(r.vehicle_plate)}</h3>` },
             { name: 'in_km', label: `Km que marca (último cargado: ${num(r.vehicle_km)})`, type: 'number', required: true, attrs: `min="${r.vehicle_km}"` },
@@ -3446,7 +3446,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       let past = false;
       const opened = localISO(new Date()); // choferes: un pago de otro día se carga con su fecha
       // Atrasado: se le cobra todo lo que debe (multas incluidas) menos el descuento.
-      const charge = (o) => (o.arrears && !past ? Math.max(o.net, Math.round((r.balance.pending - o.discount) * 100) / 100) : o.net);
+      const charge = (o) => (o.arrears && !past ? Math.max(o.net, Math.round((r.balance.due_today - o.discount) * 100) / 100) : o.net);
       const split = payToolsOn() && settingOn('split_payments') && !r.periods.length;
       openModal(
         'Registrar movimiento',
@@ -3475,7 +3475,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
             { name: 'reference', label: 'Referencia / comprobante' },
             { name: 'notes', label: 'Notas (por ejemplo: pagó $30.000 y $20.000 en una batería)', type: 'textarea', full: true },
           ],
-          { kind: 'pago', method: 'efectivo', paid_at: opened, amount: r.balance.pending > 0 ? r.balance.pending : '' },
+          { kind: 'pago', method: 'efectivo', paid_at: opened, amount: r.balance.due_today > 0 ? r.balance.due_today : '' },
         ),
         async (d) => {
           if (d.paid_at === opened) delete d.paid_at;
@@ -3532,7 +3532,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         let autoAmount = '';
         const apply = () => {
           const o = offers.find((x) => x.key === form.discount.value);
-          form.amount.value = o ? charge(o) : r.balance.pending > 0 ? r.balance.pending : '';
+          form.amount.value = o ? charge(o) : r.balance.due_today > 0 ? r.balance.due_today : '';
           autoAmount = form.amount.value;
           show();
         };
@@ -3674,12 +3674,12 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
       openModal(
         'Registrar kilometraje',
         r.shift_km
-          ? `<p class="muted">Cargalo cuando termina su turno: le cuentan los km desde la última lectura del auto${r.shift_km.last ? ` (<b>${num(r.shift_km.last.reading)} km</b>, ${esc(r.shift_km.last.name)}, ${fmtDT(r.shift_km.last.at)})` : ''}.${r.shift_km.included ? ` Tiene ${num(r.shift_km.included)} km por semana y lleva ${num(r.shift_km.week)}.` : ''}</p>
+          ? `<p class="muted">Cargalo cuando termina su turno: le cuentan los km desde la última lectura del auto${r.shift_km.last ? ` (<b>${num(r.shift_km.last.reading)} km</b>, ${esc(r.shift_km.last.name)}, ${fmtDT(r.shift_km.last.at)})` : ''}.${r.shift_km.per_day ? ` Tiene ${num(r.shift_km.per_day)} km por día que maneja: esta semana (lunes a domingo, con cualquier auto) lleva ${num(r.shift_km.week)} de ${num(r.shift_km.included)}. Lo que se pase se le cobra el lunes al mediodía, o al devolver el auto.` : ''}</p>
              ${r.shift_km.last && r.shift_km.last.same ? '<p class="notice warn">La última lectura también es de este chofer. Si el auto lo usó el del otro turno, cargá primero la lectura del otro.</p>' : ''}${formHtml([{ name: 'km', label: 'Km que marca hoy el auto', type: 'number', required: true }], { km: r.vehicle_km })}`
           : `<p class="muted">Si pasó los km incluidos (${num(Number(r.category_km_per_period) || 0)} por ${periodWord(1)}), se cobra el excedente.</p>${formHtml([{ name: 'km', label: 'Km que marca hoy el auto', type: 'number', required: true }], { km: r.vehicle_km })}`,
         async (d) => {
           const res = await POST(`/reservations/${r.id}/km`, d);
-          toast(res.km_charge ? `Se pasó ${num(res.km_charge.km)} km: se cobran ${money(res.km_charge.amount)}` : 'Km registrados: está dentro de lo incluido');
+          toast(res.km_charge ? `Se pasó ${num(res.km_charge.km)} km: se cobran ${money(res.km_charge.amount)}` : r.shift ? 'Km registrados' : 'Km registrados: está dentro de lo incluido');
           reload();
         },
       ),
@@ -4840,7 +4840,7 @@ function rentalCardHtml(r) {
         : ''
     }
     ${r.late_fee.total ? `<p><b class="error">Recargo por atraso en el pago: ${plural(r.late_fee.days, 'día', 'días')} · ${money(r.late_fee.total)}</b></p>` : ''}
-    ${km ? `<p>Km de esta semana: <b>${num(km.week)}${km.included ? ` de ${num(km.included)}` : ''}</b>${km.included && km.week > km.included ? ' <span class="badge">se pasó</span>' : ''}</p>` : ''}
+    ${km ? `<p>Km de esta semana (lunes a domingo): <b>${num(km.week)}${km.included ? ` de ${num(km.included)}` : ''}</b>${km.included && km.week > km.included ? ' <span class="badge">se pasó</span>' : ''}</p>` : ''}
     ${
       plans.length
         ? `<h3 style="margin-top:12px">Planes de pago</h3>${plans
@@ -4960,7 +4960,7 @@ function contractTermsList(r, lang = LANG) {
         : '',
       kilometraje:
         kmP > 0
-          ? `El kilometraje incluido es de ${r.shift ? `${num(kmP * 7)} km por semana` : `${num(kmP)} km por ${periodWord(1)}`}; cada kilómetro adicional se cobra ${money(r.category_extra_km_rate)}.`
+          ? `El kilometraje incluido es de ${r.shift ? `${num(kmP)} km por día trabajado` : `${num(kmP)} km por ${periodWord(1)}`}; cada kilómetro adicional se cobra ${money(r.category_extra_km_rate)}.`
           : 'El kilometraje es libre.',
     });
   }

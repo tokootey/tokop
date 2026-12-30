@@ -46,9 +46,7 @@ function reservationOf(db, token) {
 
 /** Lo que debe hasta hoy: el saldo sin los días que todavía no empezaron (se cargan por adelantado al entregar el auto). */
 /** La primera jornada se debe desde la entrega; las demás, desde que se suman (ajuste charge_delay_hours). `at`: chargeClock. */
-const isDue = (p, now, at) => p.start_at <= (p.n > 1 ? at : now);
-const dueToday = (r, now = nowLocal(), at = now) =>
-  Math.max(0, Math.min(r.balance.pending, round2(r.balance.pending - r.periods.filter((p) => !isDue(p, now, at)).reduce((a, p) => a + p.amount, 0))));
+const { isDue, dueToday } = choferes;
 
 /**
  * De qué se compone lo que debe hasta hoy: lo pagado (y los descuentos) cubre primero lo más viejo,

@@ -48,6 +48,9 @@ test('link de pagos: muestra lo que debe hasta hoy aparte del total de la semana
   assert.ok(r.balance.pending > 100000, 'la semana se carga por adelantado');
   assert.equal(P.dueToday(r, `${today}T19:40`), 100000, 'ayer y hoy');
   assert.equal(P.view(db, P.link(db, id).pay_token).due_today, 100000);
+  // La agencia cobra lo mismo: en Cobrar y en "Choferes que deben" va lo adeudado hasta hoy, no la semana (César, 30/12).
+  assert.equal(r.balance.due_today, 100000);
+  assert.equal(C.dashboardChoferes(db, R.getReservation, today).owing[0].pending, 100000);
   // El resumen en PDF (pedido de César, 24/12) lista las jornadas que ya se deben: con los pagos, da ese mismo saldo.
   R.addPayment(db, id, { amount: 30000, method: 'efectivo' }, 1);
   const v = P.view(db, P.link(db, id).pay_token);

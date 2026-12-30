@@ -1,6 +1,6 @@
 'use strict';
 
-const { getSettings } = require('./db');
+const { getSettings, setSetting } = require('./db');
 const { addMonths } = require('./owner-book');
 const { fail, fmtLocal, nowLocal, parseLocal, round2, toStamp, tx, toAgency } = require('./util');
 
@@ -142,6 +142,12 @@ function lateFee(periods, payments, settings, now = nowLocal()) {
   }
   return { total: round2(days * perDay), days };
 }
+
+/** La primera jornada se debe desde la entrega; las demás, desde que se suman (ajuste charge_delay_hours). `at`: chargeClock. */
+const isDue = (p, now, at) => p.start_at <= (p.n > 1 ? at : now);
+/** Lo que debe hasta hoy: el saldo sin los días que todavía no empezaron (la semana se carga por adelantado al entregar el auto). */
+const dueToday = (r, now = nowLocal(), at = now) =>
+  Math.max(0, Math.min(r.balance.pending, round2(r.balance.pending - r.periods.filter((p) => !isDue(p, now, at)).reduce((a, p) => a + p.amount, 0))));
 
 /** Lo que baja lo que debe del alquiler sin ser plata suya: un descuento por forma de pago o el día que paga un cubre. */
 const isCredit = (c) => c.kind === 'descuento' || c.kind === 'cubre';
@@ -336,6 +342,7 @@ function renewDue(db, now = nowLocal()) {
     .prepare("SELECT id FROM reservations WHERE status = 'en_curso' AND return_at <= ? AND EXISTS (SELECT 1 FROM rental_periods p WHERE p.reservation_id = reservations.id)")
     .all(now);
   for (const r of due) renew(db, r.id, now);
+  chargeKmWeeks(db, now);
 }
 
 /**
@@ -367,47 +374,93 @@ function kmReading(db, r, km, userId, at = nowLocal()) {
 }
 
 const kmCategory = (db, r) => db.prepare('SELECT km_per_period, extra_km_rate FROM categories WHERE id = ?').get(r.category_id);
-const weekKm = (db, id, week) => db.prepare('SELECT COALESCE(SUM(km), 0) AS km FROM rental_km WHERE reservation_id = ? AND week = ?').get(id, week).km;
-/** Semana del alquiler (de a 7 días desde que arrancó) en la que cae una fecha. */
-const weekAt = (periods, at) => Math.floor((Math.max(1, periods.filter((p) => p.start_at <= at).length) - 1) / 7);
+const KM_MAX = 1000; // shortcut: más que esto entre dos lecturas se toma por un error de tipeo; si un auto lo hace de verdad, corregir su km en Autos.
+/** Una lectura que salta demasiado desde la anterior es un número mal escrito (Rental Driver, 29/12: lecturas de 39.000.999 km). */
+function kmJump(prev, km) {
+  if (km - prev > KM_MAX) fail(400, `Son ${km - prev} km desde la última lectura del auto (${prev} km): revisá el número. Si el km del auto está mal cargado, corregilo en Autos`);
+}
+const addDays = (day, n) => {
+  const d = parseLocal(`${day}T12:00`);
+  d.setDate(d.getDate() + n);
+  return fmtLocal(d).slice(0, 10);
+};
+const dmy = (day) => `${day.slice(8, 10)}/${day.slice(5, 7)}/${day.slice(0, 4)}`;
+/** Lunes de la semana de un día. */
+const monday = (day) => addDays(day, -((parseLocal(`${day}T12:00`).getDay() + 6) % 7));
+/** Jornada de una lectura: la del turno noche se lee a la mañana siguiente. */
+const shiftDay = (shift, at) => (shift === 'noche' && at.slice(11) < '12:00' ? addDays(at.slice(0, 10), -1) : at.slice(0, 10));
+/**
+ * Km de un conductor en una semana de lunes a domingo, con cualquier auto y alquiler (los km siguen al conductor), y los días que manejó.
+ * shortcut: día trabajado = jornada con lectura a su nombre; si se saltean una lectura, ese día no suma sus km permitidos. Si pasa seguido, contar las jornadas del alquiler.
+ */
+const driverWeek = (db, customerId, mon) =>
+  db.prepare('SELECT COALESCE(SUM(k.km), 0) AS km, COUNT(DISTINCT k.day) AS days FROM rental_km k JOIN reservations x ON x.id = k.reservation_id WHERE x.customer_id = ? AND k.day BETWEEN ? AND ?').get(customerId, mon, addDays(mon, 6));
 
 /**
- * Lectura al terminar un turno: al chofer le cuentan los km desde la lectura anterior del auto (la del otro turno), y se cobran
- * los que pasan de lo incluido en su semana (7 veces los km por día de la categoría), una sola vez aunque se lea todos los días.
+ * Lectura al terminar un turno: los km desde la lectura anterior del auto (la del otro turno) se le anotan al que manejó esa jornada,
+ * el titular o su cubre. No cobra nada: lo que se pasa se cobra el lunes (chargeKmWeeks) o al devolver el auto.
  * shortcut: si se saltean una lectura, esos km quedan al que lee después; la pantalla muestra la última para poder corregirlo a tiempo.
  */
 function shiftReading(db, r, km, userId, at) {
-  const cat = kmCategory(db, r);
-  const driven = Math.max(0, km - db.prepare('SELECT km FROM vehicles WHERE id = ?').get(r.vehicle_id).km);
-  const week = weekAt(db.prepare('SELECT start_at FROM rental_periods WHERE reservation_id = ? ORDER BY n').all(r.id), at);
-  const quota = cat.km_per_period * 7;
-  const before = weekKm(db, r.id, week);
-  db.prepare('INSERT INTO rental_km (reservation_id, vehicle_id, at, week, reading, km, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)').run(r.id, r.vehicle_id, at, week, km, driven, userId || null);
+  const prev = db.prepare('SELECT km FROM vehicles WHERE id = ?').get(r.vehicle_id).km;
+  kmJump(prev, km);
+  const day = shiftDay(r.shift, at);
+  const cover = db.prepare('SELECT cover_id FROM shift_covers WHERE reservation_id = ? AND from_date <= ? AND to_date >= ?').get(r.id, day, day);
+  db.prepare('INSERT INTO rental_km (reservation_id, vehicle_id, at, week, reading, km, created_by, day) VALUES (?, ?, ?, 0, ?, ?, ?, ?)').run(cover ? cover.cover_id : r.id, r.vehicle_id, at, km, Math.max(0, km - prev), userId || null, day);
   db.prepare('UPDATE vehicles SET km = MAX(km, ?) WHERE id = ?').run(km, r.vehicle_id);
-  const excess = Math.max(0, before + driven - quota) - Math.max(0, before - quota);
-  if (!(quota > 0 && cat.extra_km_rate > 0 && excess > 0)) return null;
-  const amount = round2(excess * cat.extra_km_rate);
-  db.prepare("INSERT INTO rental_charges (reservation_id, kind, date, description, km, amount, created_by) VALUES (?, 'km', ?, ?, ?, ?, ?)").run(
-    r.id,
-    at.slice(0, 10),
-    `Km de más en la semana ${week + 1} (${excess} km, lectura ${km} km)`,
-    excess,
-    amount,
-    userId || null,
-  );
-  return { km: excess, amount };
+  return null;
 }
 
-/** Km del chofer de un turno: los de esta semana, los incluidos, el total y la última lectura del auto (de cualquiera de los dos). */
+/**
+ * Lo que un conductor se pasó en una semana (lunes a domingo): tiene los km por día de su categoría por cada día que manejó (César, 30/12: 3 días = 750 km).
+ * Va a su alquiler en curso o al último que tuvo; al que solo hizo de cubre, a su reserva de cubre. Lo ya cobrado de esa semana (al devolver el auto) no se repite.
+ * Las lecturas de antes de este recuento (sin jornada) no cuentan.
+ */
+function chargeDriverWeek(db, customerId, mon, date) {
+  const r = db.prepare("SELECT id, category_id FROM reservations WHERE customer_id = ? AND shift IS NOT NULL AND status IN ('en_curso', 'finalizada') ORDER BY source <> 'cubre' DESC, status = 'en_curso' DESC, id DESC LIMIT 1").get(customerId);
+  if (!r) return;
+  const cat = kmCategory(db, r);
+  const w = driverWeek(db, customerId, mon);
+  const ref = `Km ${mon}`;
+  const charged = db.prepare("SELECT COALESCE(SUM(c.km), 0) AS km FROM rental_charges c JOIN reservations x ON x.id = c.reservation_id WHERE x.customer_id = ? AND c.kind = 'km' AND c.reference = ?").get(customerId, ref).km;
+  const excess = w.km - cat.km_per_period * w.days - charged;
+  if (!(cat.km_per_period > 0 && cat.extra_km_rate > 0 && excess > 0)) return;
+  db.prepare("INSERT INTO rental_charges (reservation_id, kind, date, reference, description, km, amount) VALUES (?, 'km', ?, ?, ?, ?, ?)").run(r.id, date, ref, `Km de más en la semana del ${dmy(mon)} al ${dmy(addDays(mon, 6))} (${excess} km)`, excess, round2(excess * cat.extra_km_rate));
+}
+
+/** Devuelve el auto a mitad de semana: lo que se pasó se le cobra en ese momento, no el lunes (César, 30/12). Si solo cambia de auto, espera al lunes. */
+const chargeKmReturn = (db, r, at) => chargeDriverWeek(db, r.customer_id, monday(shiftDay(r.shift, at)), at.slice(0, 10));
+
+/**
+ * Los lunes: a cada conductor que manejó en la semana que cerró se le cobra lo que se pasó. Una vez por semana: un cargo borrado no vuelve.
+ * Recién al mediodía: el turno noche del domingo se lee el lunes a la mañana y esos km son de la semana que cierra.
+ */
+function chargeKmWeeks(db, now = nowLocal()) {
+  const until = monday(fmtLocal(new Date(parseLocal(now).getTime() - DAY / 2)).slice(0, 10));
+  const from = getSettings(db).km_charged_until || addDays(until, -7);
+  if (from >= until) return;
+  tx(db, () => {
+    for (let mon = from; mon < until; mon = addDays(mon, 7)) {
+      const drivers = db.prepare('SELECT DISTINCT x.customer_id AS id FROM rental_km k JOIN reservations x ON x.id = k.reservation_id WHERE k.day BETWEEN ? AND ?').all(mon, addDays(mon, 6));
+      for (const d of drivers) chargeDriverWeek(db, d.id, mon, addDays(mon, 7));
+    }
+    setSetting(db, 'km_charged_until', until);
+  });
+}
+
+/** Km del chofer de un turno: los de esta semana (lunes a domingo), los incluidos por los días que manejó, el total y la última lectura del auto (de cualquiera de los dos). */
 function shiftKm(db, r, periods) {
   if (!r.shift || !r.vehicle_id || !periods.length) return null;
   const last = db
     .prepare('SELECT k.reading, k.at, k.reservation_id, c.full_name AS name FROM rental_km k JOIN reservations x ON x.id = k.reservation_id JOIN customers c ON c.id = x.customer_id WHERE k.vehicle_id = ? ORDER BY k.id DESC LIMIT 1')
     .get(r.vehicle_id);
+  const w = driverWeek(db, r.customer_id, monday(nowLocal().slice(0, 10)));
+  const perDay = kmCategory(db, r).km_per_period;
   return {
-    week: weekKm(db, r.id, weekAt(periods, nowLocal())),
-    included: kmCategory(db, r).km_per_period * 7,
-    total: db.prepare('SELECT COALESCE(SUM(km), 0) AS km FROM rental_km WHERE reservation_id = ?').get(r.id).km,
+    week: w.km,
+    per_day: perDay,
+    included: perDay * w.days,
+    total: db.prepare('SELECT COALESCE(SUM(km), 0) AS km FROM rental_km WHERE reservation_id = ? AND day IS NOT NULL').get(r.id).km,
     last: last ? { reading: last.reading, at: last.at, name: last.name, same: last.reservation_id === r.id } : null,
   };
 }
@@ -576,6 +629,26 @@ function firstPeriod(db, id, start) {
   db.prepare('INSERT INTO rental_periods (reservation_id, n, start_at, end_at, amount) VALUES (?, 1, ?, ?, ?)').run(id, start, addPeriod(start, 'dia'), rate ? rate(start) : periodRate(r, 'dia'));
 }
 
+/**
+ * Cambio de auto a mitad de semana (César, 30/12): los días que usó quedan al precio del auto viejo y las jornadas que todavía no empezaron pasan al del nuevo.
+ * Se ajusta en proporción para respetar un precio acordado; un día descontado sigue en 0. `old` es la reserva antes del cambio.
+ */
+function repriceDays(db, old, vehicleId, categoryId, at) {
+  const settings = getSettings(db);
+  const rateFor = (r) => {
+    const cat = db.prepare('SELECT daily_rate, weekly_rate, monthly_rate FROM categories WHERE id = ?').get(r.category_id);
+    return rentalRate(db, r, 'dia', settings) || (() => periodRate(cat, 'dia'));
+  };
+  const before = rateFor(old);
+  const after = rateFor({ ...old, vehicle_id: vehicleId, category_id: categoryId });
+  const upd = db.prepare('UPDATE rental_periods SET amount = ? WHERE id = ?');
+  for (const p of db.prepare('SELECT id, start_at, amount FROM rental_periods WHERE reservation_id = ? AND start_at > ?').all(old.id, at)) {
+    const was = before(p.start_at);
+    if (was > 0 || !p.amount) upd.run(was > 0 ? round2((p.amount * after(p.start_at)) / was) : after(p.start_at), p.id);
+  }
+  syncReservation(db, old.id);
+}
+
 function cancelPlan(db, r, planId, userId) {
   const c = db.prepare('UPDATE payment_plans SET cancelled_at = ? WHERE id = ? AND reservation_id = ? AND cancelled_at IS NULL').run(nowLocal(), Number(planId), r.id);
   if (!c.changes) fail(404, 'Plan inexistente');
@@ -638,17 +711,18 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
     .prepare(`SELECT id FROM reservations WHERE status = 'en_curso'${branch ? ' AND (pickup_branch_id = ? OR return_branch_id = ?)' : ''}`)
     .all(...(branch ? [branch, branch] : []))
     .map((x) => getReservation(db, x.id));
+  const now = nowLocal();
   const owing = rentals
-    .filter((r) => r.balance.pending > 0.005)
+    .filter((r) => r.balance.due_today > 0.005) // se cobra por día: debe el que debe hasta hoy, no el que tiene la semana cargada (César, 30/12)
     .map((r) => {
       // Días que debe: lo pendiente del alquiler (sin recargos ni multas) sobre el precio del último período (con días a distinto precio es aproximado).
-      const day = r.periods.map((p) => p.amount).filter((a) => a > 0).pop() || 0; // el último día que se cobró: los libres valen 0
-      const rent = r.balance.pending - r.late_fee.total - r.charges.filter((c) => !isCredit(c)).reduce((a, c) => a + c.amount, 0);
+      const day = r.periods.filter((p) => p.start_at <= now).map((p) => p.amount).filter((a) => a > 0).pop() || 0; // el último día que ya empezó y se cobró: los libres valen 0
+      const rent = r.balance.due_today - r.late_fee.total - r.charges.filter((c) => !isCredit(c)).reduce((a, c) => a + c.amount, 0);
       // Pagando cada 12 horas, dos turnos son un día.
       const last = r.periods[r.periods.length - 1];
       const perDay = last && parseLocal(last.end_at) - parseLocal(last.start_at) < DAY / 2 + 3600000 ? 2 : 1;
       const days_owed = day > 0 && rent > 0 ? Math.floor((rent / day / perDay) * 10) / 10 : 0;
-      return { id: r.id, code: r.code, customer_name: r.customer_name, customer_phone: r.customer_phone, vehicle_plate: r.vehicle_plate, pending: r.balance.pending, late_fee: r.late_fee.total, days_owed };
+      return { id: r.id, code: r.code, customer_name: r.customer_name, customer_phone: r.customer_phone, vehicle_plate: r.vehicle_plate, pending: r.balance.due_today, late_fee: r.late_fee.total, days_owed };
     })
     .sort((a, b) => b.pending - a.pending);
   const license_expired = rentals
@@ -662,4 +736,4 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
   return { owing, license_expired, rest_days, service_due: serviceDue(db, branch) };
 }
 
-module.exports = { coverRef, firstPeriod, isCredit, syncReservation, chargeClock, PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, planPeriods, openPeriods, renew, renewDue, restart, kmReading, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, dashboardChoferes, serviceDue };
+module.exports = { isDue, dueToday, coverRef, firstPeriod, isCredit, syncReservation, chargeClock, PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, planPeriods, openPeriods, renew, renewDue, restart, kmReading, kmJump, chargeKmWeeks, chargeKmReturn, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, repriceDays, dashboardChoferes, serviceDue };
