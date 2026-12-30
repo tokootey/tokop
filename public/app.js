@@ -3163,9 +3163,11 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
           if (!d) return false;
           await saveSurcharges(r, form);
           if (!(await photosFirst(r, 'entrega', form, quickDelivery()))) return false;
-          await POST(`/reservations/${r.id}/pre-delivery`, { ...d, vehicle_id: Number(d.vehicle_id), out_fuel: Number(d.out_fuel), ...signTerms(r) });
-          toast('Pre-entrega guardada. El alquiler arranca cuando el cliente firme.');
-          location.hash = `#/reservas/${r.id}?accion=express`;
+          const s = await POST(`/reservations/${r.id}/pre-delivery`, { ...d, vehicle_id: Number(d.vehicle_id), out_fuel: Number(d.out_fuel), ...signTerms(r) });
+          toast(s.started ? 'El cliente ya había firmado: el alquiler quedó en curso.' : 'Pre-entrega guardada. El alquiler arranca cuando el cliente firme.');
+          // Ya en curso no hay link de firma para mandar: la pantalla se vuelve a armar con el alquiler abierto.
+          if (s.started && location.hash === `#/reservas/${r.id}`) route();
+          else location.hash = s.started ? `#/reservas/${r.id}` : `#/reservas/${r.id}?accion=express`;
         },
       );
       const sel = $('#modal-body [name=vehicle_id]');

@@ -2,7 +2,7 @@
 
 const crypto = require('node:crypto');
 const { getSettings, proOn } = require('./db');
-const { fail } = require('./util');
+const { fail, tx } = require('./util');
 const R = require('./reservations');
 
 /**
@@ -47,8 +47,13 @@ function reservationOf(db, id) {
 }
 
 /** ¿Lo firmado ya no coincide con la reserva? Un auto asignado después de firmar no cuenta como cambio. */
-const changed = (snap, r) =>
-  Boolean((snap.plate && snap.plate !== r.vehicle_plate) || snap.pickup_at !== r.pickup_at || snap.return_at !== r.return_at || snap.total !== r.total || snap.category_name !== r.category_name);
+const changed = (db, snap, r) =>
+  Boolean(
+    (snap.plate && snap.plate !== r.vehicle_plate) ||
+      snap.category_name !== r.category_name ||
+      // Autos para choferes: la entrega y cada período corren las fechas y el total, y la firma sigue valiendo (Mateo, 30/12).
+      (getSettings(db).business_mode !== 'choferes' && (snap.pickup_at !== r.pickup_at || snap.return_at !== r.return_at || snap.total !== r.total)),
+  );
 
 /** Ajuste public_branding: las páginas del cliente llevan el logo de la agencia y la etiqueta "N.º de reserva". */
 const branding = (s) => (s.public_branding === '1' ? { branded: true, logo: /^data:image\/(png|jpeg);base64,/.test(s.company_logo || '') ? s.company_logo : null } : {});
@@ -71,7 +76,7 @@ function stateOf(db, r) {
     ip: row.signed_ip,
     hash: row.signed_hash,
     image: row.signed_image,
-    stale: Boolean(row.snapshot && changed(JSON.parse(row.snapshot), r)),
+    stale: Boolean(row.snapshot && changed(db, JSON.parse(row.snapshot), r)),
     drivers: driverStates(db, r),
   };
 }
@@ -85,7 +90,7 @@ function requestSignature(db, id, terms, settings, userId, termsEn) {
   if (!Array.isArray(terms) || !terms.length || terms.length > 80) fail(400, 'Faltan las condiciones del contrato');
   const row = ensureRow(db, r.id);
   const snap = row.snapshot && JSON.parse(row.snapshot);
-  if (row.signed_at && !changed(snap, r)) return stateOf(db, r); // ya firmó este mismo contrato
+  if (row.signed_at && !changed(db, snap, r)) return stateOf(db, r); // ya firmó este mismo contrato
   const snapshot = {
     company: settings.company_name,
     currency: settings.currency,
@@ -109,7 +114,7 @@ function requestSignature(db, id, terms, settings, userId, termsEn) {
     ...(Array.isArray(termsEn) && termsEn.length && termsEn.length <= 80 ? { terms_en: termsEn.map(clause) } : {}),
   };
   // La reserva cambió: lo que firmaron los conductores era otro contrato.
-  if (snap && changed(snap, r)) db.prepare('UPDATE driver_signatures SET signed_at = NULL, signed_name = NULL, signed_doc = NULL, signed_ip = NULL, signed_image = NULL, signed_hash = NULL WHERE reservation_id = ?').run(r.id);
+  if (snap && changed(db, snap, r)) db.prepare('UPDATE driver_signatures SET signed_at = NULL, signed_name = NULL, signed_doc = NULL, signed_ip = NULL, signed_image = NULL, signed_hash = NULL WHERE reservation_id = ?').run(r.id);
   db.prepare(
     `UPDATE delivery_links SET snapshot = ?, signed_at = NULL, signed_name = NULL, signed_doc = NULL, signed_ip = NULL, signed_ua = NULL,
      signed_image = NULL, signed_hash = NULL WHERE reservation_id = ?`,
@@ -186,7 +191,7 @@ function driverContract(db, token) {
   const still = r && (r.drivers || []).some((d) => driverKey(d.full_name, d.doc_number) === driverKey(drv.driver_name, drv.driver_doc));
   if (!row || !row.snapshot || !still || expired(r)) fail(404, 'Este link ya no está disponible');
   const snap = JSON.parse(row.snapshot);
-  return { drv, row, r, snap, stale: changed(snap, r) };
+  return { drv, row, r, snap, stale: changed(db, snap, r) };
 }
 
 /** Link de las fotos de la entrega. */
@@ -219,12 +224,19 @@ function preDeliver(db, id, input, settings, userId) {
   if (!Array.isArray(input.terms) || !input.terms.length || input.terms.length > 80) fail(400, 'Faltan las condiciones del contrato');
   if (settings.express_requires_payment === '1' && r.balance.pending > 0.005) fail(409, `La entrega express se hace con la reserva paga: falta cobrar ${r.balance.pending}`);
   const { vehicleId, outKm, outFuel } = R.checkoutCheck(db, r, input, userId);
-  if (vehicleId !== r.vehicle_id) R.assignVehicle(db, r.id, vehicleId, userId);
-  ensureRow(db, r.id);
-  const pre = { vehicle_id: vehicleId, out_km: outKm, out_fuel: outFuel, out_panapass: R.balanceOf(input.out_panapass), out_notes: String(input.out_notes || '').trim().slice(0, 2000) || null };
-  db.prepare('UPDATE delivery_links SET pre_delivery = ?, left_place = ? WHERE reservation_id = ?').run(JSON.stringify(pre), place, r.id);
-  R.log(db, r.id, userId, 'pre_entrega', place);
-  return requestSignature(db, r.id, input.terms, settings, userId, input.terms_en);
+  // Todo junto: si la entrega de más abajo no se puede hacer, tampoco queda guardada la pre-entrega.
+  return tx(db, () => {
+    if (vehicleId !== r.vehicle_id) R.assignVehicle(db, r.id, vehicleId, userId);
+    ensureRow(db, r.id);
+    const pre = { vehicle_id: vehicleId, out_km: outKm, out_fuel: outFuel, out_panapass: R.balanceOf(input.out_panapass), out_notes: String(input.out_notes || '').trim().slice(0, 2000) || null };
+    db.prepare('UPDATE delivery_links SET pre_delivery = ?, left_place = ? WHERE reservation_id = ?').run(JSON.stringify(pre), place, r.id);
+    R.log(db, r.id, userId, 'pre_entrega', place);
+    const state = requestSignature(db, r.id, input.terms, settings, userId, input.terms_en);
+    if (!state.signed_at || state.stale) return state;
+    // Ya había firmado este mismo contrato y no va a firmar de nuevo: el alquiler arranca ahora (Mateo, 30/12).
+    R.checkout(db, r.id, pre, userId);
+    return { ...stateOf(db, reservationOf(db, r.id)), started: true };
+  });
 }
 
 /** Link para que el cliente suba las fotos al devolver el auto. Sirve mientras el alquiler está en curso. */
@@ -326,7 +338,7 @@ function publicContract(db, token) {
   const snap = JSON.parse(row.snapshot);
   const r = R.getReservation(db, row.reservation_id);
   if (expired(r)) fail(404, 'Este link ya no está disponible');
-  const stale = changed(snap, r);
+  const stale = changed(db, snap, r);
   return { row, r, snap, stale };
 }
 
