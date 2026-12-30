@@ -292,14 +292,15 @@ test('descuentos: si debe días de antes solo queda el del efectivo, sobre hoy; 
   assert.equal(ok.discount_offers.find((o) => o.key === 'semana').gross, 330000);
 });
 
-test('km por turno: cada chofer suma solo lo que anduvo en el suyo y paga lo que pasa de su semana', () => {
+test('km por turno: se anotan al que manejó, cuentan por conductor de lunes a domingo y lo que se pasa se cobra el lunes', () => {
   const { db, cat, vehicle, customer } = fleet();
   setSetting(db, 'rent_period', 'dia');
   setSetting(db, 'pay_modes', '1');
   db.prepare('UPDATE categories SET km_per_period = 250, extra_km_rate = 250 WHERE id = ?').run(cat);
-  const noche = Number(db.prepare("INSERT INTO customers (full_name, doc_number, phone, address, birth_date, license_expiry) VALUES ('Chofer Noche', '2', '+54 9 11 5555 0001', 'Calle 2', '1990-01-01', '2099-01-01')").run().lastInsertRowid);
+  const person = (name, doc) => Number(db.prepare("INSERT INTO customers (full_name, doc_number, phone, address, birth_date, license_expiry) VALUES (?, ?, '+54 9 11 5555 0001', 'Calle 2', '1990-01-01', '2099-01-01')").run(name, doc).lastInsertRowid);
+  const noche = person('Chofer Noche', '2');
   const base = { category_id: cat, vehicle_id: vehicle, status: 'confirmada', day_rate: 50000 };
-  const m = R.createReservation(db, { ...base, customer_id: customer, pickup_at: '2026-11-09T07:00', return_at: '2026-11-10T07:00', shift: 'manana' });
+  const m = R.createReservation(db, { ...base, customer_id: customer, pickup_at: '2026-11-09T07:00', return_at: '2026-11-10T07:00', shift: 'manana' }); // el 9/11 es lunes
   const n = R.createReservation(db, { ...base, customer_id: noche, pickup_at: '2026-11-09T19:00', return_at: '2026-11-10T19:00', shift: 'noche' });
   R.checkout(db, m.id, { out_at: '2026-11-09T07:00', out_km: 50000, out_fuel: 8 }, 1);
   R.checkout(db, n.id, { out_at: '2026-11-09T19:00', out_km: 50300, out_fuel: 8 }, 1); // los 300 son del de la mañana
@@ -307,20 +308,50 @@ test('km por turno: cada chofer suma solo lo que anduvo en el suyo y paga lo que
   C.renew(db, n.id, '2026-11-18T08:00');
   const read = (r, km, at) => C.kmReading(db, R.getReservation(db, r.id), km, 1, at);
   const total = (r) => R.getReservation(db, r.id).shift_km.total;
+  const kmCharges = (id) => db.prepare("SELECT date, km, amount, description FROM rental_charges WHERE reservation_id = ? AND kind = 'km'").all(id);
 
-  assert.equal(read(n, 50500, '2026-11-10T07:00'), null);
+  read(n, 50500, '2026-11-10T07:00');
   assert.deepEqual([total(m), total(n)], [300, 200]);
-  // Pasar los 250 de un día no cobra nada: cuentan los 1.750 de la semana.
-  assert.equal(read(m, 51900, '2026-11-11T18:00'), null);
-  assert.equal(total(m), 1700);
-  assert.deepEqual(read(m, 52000, '2026-11-12T18:00'), { km: 50, amount: 12500 });
-  assert.deepEqual(read(m, 52010, '2026-11-13T18:00'), { km: 10, amount: 2500 }, 'solo lo nuevo, no otra vez los 50');
-  assert.equal(read(m, 52500, '2026-11-16T18:00'), null, 'semana nueva: empieza de cero');
-  assert.equal(R.getReservation(db, n.id).charges.length, 0, 'al de la noche no le cobra los del otro');
+  assert.equal(db.prepare('SELECT day FROM rental_km WHERE reservation_id = ?').get(n.id).day, '2026-11-09', 'la noche se lee a la mañana siguiente: es la jornada de ayer');
+  // Un número mal escrito (un dígito de más) no entra ni le cambia el km al auto.
+  assert.throws(() => read(m, 519000, '2026-11-11T18:00'), /revisá el número/);
+  assert.equal(read(m, 51400, '2026-11-11T18:00'), null);
+  assert.equal(read(m, 52000, '2026-11-12T18:00'), null, 'se pasó, pero no se cobra en la lectura');
+  assert.equal(kmCharges(m.id).length, 0);
+  // El viernes maneja un cubre: esos km son del cubre, no del titular.
+  const cubre = person('Chofer Cubre', '3');
+  const cover = Number(db.prepare("INSERT INTO reservations (code, customer_id, category_id, vehicle_id, pickup_at, return_at, status, source, days, total, shift) VALUES ('R-CUBRE', ?, ?, ?, '2026-11-13T07:00', '2026-11-13T19:00', 'finalizada', 'cubre', 1, 30000, 'manana')").run(cubre, cat, vehicle).lastInsertRowid);
+  db.prepare("INSERT INTO shift_covers (reservation_id, cover_id, from_date, to_date) VALUES (?, ?, '2026-11-13', '2026-11-13')").run(m.id, cover);
+  read(m, 52300, '2026-11-13T18:00');
+  assert.equal(total(m), 1800);
+  assert.equal(db.prepare('SELECT SUM(km) AS km FROM rental_km WHERE reservation_id = ?').get(cover).km, 300);
 
-  const back = R.checkin(db, n.id, { in_at: '2026-11-17T07:00', in_km: 52600, in_fuel: 8 }, 1);
-  assert.equal(back.contract.charges.km_driven, 300, 'los del chofer, no los 2.300 del auto');
-  assert.equal(back.shift_km.last.reading, 52600);
+  // Domingo: todavía nada. Lunes: 250 km por día que manejó cada uno. El titular hizo 1.800 en 3 días (750): 1.050 de más.
+  // El cubre hizo 300 en su día: 50 de más, a su reserva de cubre. El de la noche, 200 en un día: nada.
+  C.chargeKmWeeks(db, '2026-11-15T23:00');
+  assert.equal(kmCharges(m.id).length, 0);
+  C.chargeKmWeeks(db, '2026-11-16T08:00'); // lunes a la mañana todavía no: falta leer el turno noche del domingo
+  assert.equal(kmCharges(m.id).length, 0);
+  C.chargeKmWeeks(db, '2026-11-16T12:30');
+  C.chargeKmWeeks(db, '2026-11-16T14:00');
+  assert.deepEqual(kmCharges(m.id).map((c) => ({ ...c })), [{ date: '2026-11-16', km: 1050, amount: 262500, description: 'Km de más en la semana del 09/11/2026 al 15/11/2026 (1050 km)' }]);
+  assert.deepEqual(kmCharges(cover).map((c) => [c.km, c.amount]), [[50, 12500]]);
+  assert.equal(kmCharges(n.id).length, 0);
+  // Si borran el cargo, no vuelve a aparecer.
+  db.prepare("DELETE FROM rental_charges WHERE reservation_id = ? AND kind = 'km'").run(m.id);
+  C.chargeKmWeeks(db, '2026-11-17T08:00');
+  assert.equal(kmCharges(m.id).length, 0);
+  // Semana nueva: empieza de cero.
+  read(m, 52500, '2026-11-16T18:00');
+
+  // El de la noche devuelve el auto el martes con 400 km en su jornada: los 150 de más se cobran en el momento, y el lunes no se repiten.
+  const back = R.checkin(db, n.id, { in_at: '2026-11-17T07:00', in_km: 52900, in_fuel: 8 }, 1);
+  assert.equal(back.contract.charges.km_driven, 600, 'los del chofer, no los 2.900 del auto');
+  assert.equal(back.shift_km.last.reading, 52900);
+  assert.deepEqual(kmCharges(n.id).map((c) => [c.date, c.km, c.amount]), [['2026-11-17', 150, 37500]]);
+  C.chargeKmWeeks(db, '2026-11-23T13:00');
+  assert.equal(kmCharges(n.id).length, 1);
+  assert.equal(kmCharges(m.id).length, 0);
 });
 
 test('corregir el inicio de un alquiler en curso: se rearman los días desde la fecha nueva y no figura como "vuelve hoy"', async () => {

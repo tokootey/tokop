@@ -776,6 +776,8 @@ function migrate(db) {
   if (!has('sessions', 'created_at')) db.exec('ALTER TABLE sessions ADD COLUMN created_at TEXT');
   if (!has('sessions', 'last_seen')) db.exec('ALTER TABLE sessions ADD COLUMN last_seen TEXT');
   // Cambio de auto con el alquiler en curso: km que el chofer ya hizo con los autos anteriores del mismo contrato.
+  // Jornada de cada lectura de km (recuento por conductor de lunes a domingo); las lecturas de antes quedan sin jornada y no cuentan.
+  if (!has('rental_km', 'day')) db.exec('ALTER TABLE rental_km ADD COLUMN day TEXT');
   if (!has('contracts', 'km_before')) db.exec('ALTER TABLE contracts ADD COLUMN km_before INTEGER NOT NULL DEFAULT 0');
   if (!has('customers', 'anonymized_at')) db.exec('ALTER TABLE customers ADD COLUMN anonymized_at TEXT');
   // Descuento en pesos (para redondear el total), además del porcentaje.

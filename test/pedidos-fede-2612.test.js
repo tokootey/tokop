@@ -57,6 +57,39 @@ test('la reserva de un cubre muestra sus jornadas y las fotos de los cambios de 
   assert.equal(R.getReservation(db, ana).files.length, 2);
 });
 
+test('cambio de auto a mitad de semana: los días usados quedan al precio del viejo y los que faltan al del nuevo', () => {
+  const { db, who, car } = setup();
+  const id = (sql, ...a) => Number(db.prepare(sql).run(...a).lastInsertRowid);
+  const cat = id("INSERT INTO categories (code, name, daily_rate) VALUES ('X', 'XL', 80000)");
+  const newCar = (plate, c) => id('INSERT INTO vehicles (plate, category_id, km, fuel) VALUES (?, ?, 500, 8)', plate, c);
+  let n = 0;
+  // Semana de 7 días que empezó hace 2: van 3 días y faltan 4.
+  const week = (extra = {}) => {
+    const c = db.prepare('SELECT category_id FROM vehicles WHERE id = ?').get(car).category_id;
+    const from = newCar(`W ${++n}`, c);
+    const start = `${day(-2)}T00:00`;
+    const r = R.createReservation(db, { customer_id: who(`Chofer ${n}`), category_id: c, vehicle_id: from, pickup_at: start, return_at: C.addPeriod(start, 'semana'), status: 'confirmada', shift: 'manana', ...extra });
+    R.checkout(db, r.id, { vehicle_id: from, out_at: start, out_km: 500, out_fuel: 8 });
+    return r.id;
+  };
+  const change = (rid, to) => R.changeVehicle(db, rid, { vehicle_id: to, in_km: 600, in_fuel: 8, out_km: 500, out_fuel: 8 }, 1);
+  const amounts = (r) => r.periods.map((p) => p.amount);
+
+  const a = week();
+  C.freeDays(db, R.getReservation(db, a), { from: day(3), to: day(3), reason: 'Roto' }, 1);
+  const r = change(a, newCar('N 1', cat));
+  assert.deepEqual(amounts(r), [58000, 58000, 58000, 80000, 80000, 0, 80000], 'el día descontado sigue en 0');
+  assert.equal(r.total, 58000 * 3 + 80000 * 3);
+  assert.equal(r.balance.due_today, 58000 * 3, 'hasta hoy debe solo los días usados');
+  C.renewDue(db, `${day(5)}T12:00`);
+  assert.equal(R.getReservation(db, a).periods[7].amount, 80000, 'la semana siguiente sigue al precio del nuevo');
+
+  const own = change(week({ day_rate: 50000 }), newCar('N 2', cat));
+  assert.deepEqual(amounts(own), Array(7).fill(50000), 'con precio propio del chofer no cambia nada');
+  const same = db.prepare('SELECT category_id FROM vehicles WHERE id = ?').get(car).category_id;
+  assert.deepEqual(amounts(change(week({ price_override: 350000 }), newCar('N 3', same))), Array(7).fill(50000), 'mismo precio de lista: el precio acordado no se toca');
+});
+
 test('auto mandado al taller por un chofer: sigue en el taller cuando el del otro turno también lo deja', () => {
   const { db, ana, who, car } = setup();
   const id = (sql, ...a) => Number(db.prepare(sql).run(...a).lastInsertRowid);

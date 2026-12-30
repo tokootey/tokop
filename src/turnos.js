@@ -311,13 +311,15 @@ function drivers(db) {
     }
     return null;
   };
+  // En curso: lo que debe hasta hoy (los días que faltan de la semana no son deuda todavía); si pagó de más, su saldo a favor.
+  const liveOwed = (b) => (b.pending > 0 ? b.due_today : b.pending);
   return db
     .prepare("SELECT id, full_name, doc_number, phone, blocked_reason, paused_reason FROM customers WHERE anonymized_at IS NULL ORDER BY full_name COLLATE NOCASE")
     .all()
     .map((c) => {
       const r = rentals.find((x) => x.customer_id === c.id);
       const live = r && r.status === 'en_curso';
-      return { ...c, rental: r ? { id: r.id, status: r.status, shift: r.shift, vehicle_id: r.vehicle_id, plate: r.plate, pending: live ? R.getReservation(db, r.id).balance.pending : null } : null, owed: r ? null : owed(c.id) };
+      return { ...c, rental: r ? { id: r.id, status: r.status, shift: r.shift, vehicle_id: r.vehicle_id, plate: r.plate, pending: live ? liveOwed(R.getReservation(db, r.id).balance) : null } : null, owed: r ? null : owed(c.id) };
     });
 }
 
