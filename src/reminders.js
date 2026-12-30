@@ -45,6 +45,8 @@ function pending(db, now = nowLocal(), { retryFailed = true } = {}) {
 }
 
 const mark = (db, id, value) => db.prepare('UPDATE reservations SET reminder_at = ? WHERE id = ?').run(value, id);
+// Se anota antes de mandar: mientras WhatsApp contesta, otro toque u otra pasada no lo manda de nuevo, y si la reserva dejó de estar confirmada no sale.
+const claim = (db, r, now) => db.prepare("UPDATE reservations SET reminder_at = ? WHERE id = ? AND status = 'confirmada' AND reminder_at IS ?").run(now, r.id, r.reminder_at).changes > 0;
 
 /** Lo corre el servidor: manda los que tocan, una sola vez cada uno. Devuelve cuántos salieron. */
 async function sendDue(db, now = nowLocal()) {
@@ -52,9 +54,9 @@ async function sendDue(db, now = nowLocal()) {
   if (s.reminder_auto !== '1' || !whatsapp.configured(s)) return 0;
   let sent = 0;
   for (const r of pending(db, now, { retryFailed: false })) {
+    if (!claim(db, r, now)) continue;
     try {
       await whatsapp.send(db, r.customer_phone, r.text, null, r.id);
-      mark(db, r.id, now);
       log(db, r.id, null, 'recordatorio_enviado', 'Automático, por WhatsApp');
       sent += 1;
     } catch (e) {
@@ -68,10 +70,16 @@ async function sendDue(db, now = nowLocal()) {
 /** Desde la pantalla Hoy: con WhatsApp conectado lo manda el sistema; si no, queda anotado que la agencia lo mandó con su WhatsApp. */
 async function sendOne(db, id, userId, now = nowLocal()) {
   const r = pending(db, now).find((x) => x.id === Number(id));
-  if (!r) fail(409, 'Esta reserva ya no tiene un recordatorio para mandar');
+  if (!r || !claim(db, r, now)) fail(409, 'Esta reserva ya no tiene un recordatorio para mandar');
   const api = whatsapp.configured(getSettings(db));
-  if (api) await whatsapp.send(db, r.customer_phone, r.text, null, r.id);
-  mark(db, r.id, now);
+  if (api) {
+    try {
+      await whatsapp.send(db, r.customer_phone, r.text, null, r.id);
+    } catch (e) {
+      mark(db, r.id, r.reminder_at); // no salió: vuelve a Hoy como estaba
+      throw e;
+    }
+  }
   log(db, r.id, userId, 'recordatorio_enviado', api ? 'Por WhatsApp' : 'Con el WhatsApp de la agencia');
   return { ok: true, api };
 }

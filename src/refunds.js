@@ -1,6 +1,6 @@
 'use strict';
 
-const { parseLocal, toAgency } = require('./util');
+const { parseLocal, toAgency, round2 } = require('./util');
 
 /**
  * Política de devolución de dinero al cancelar (cada empresa la configura en Ajustes):
@@ -27,13 +27,15 @@ function policyOf(s) {
  */
 function refundFor(r, settings, at = new Date(), reason = 'cancelada') {
   const p = policyOf(settings);
-  const hours = Math.round(((parseLocal(r.pickup_at) - toAgency(at)) / 3600000) * 10) / 10;
-  const pct = reason === 'no_show' ? 0 : hours >= p.full ? 100 : hours >= p.partial ? p.pct : 0;
+  // Se compara con las horas exactas: redondeadas, 71 h 58 min pasaban por 72 h.
+  const exact = (parseLocal(r.pickup_at) - toAgency(at)) / 3600000;
+  const hours = Math.round(exact * 10) / 10;
+  const pct = reason === 'no_show' ? 0 : exact >= p.full ? 100 : exact >= p.partial ? p.pct : 0;
   const paid = Math.max(0, (r.balance && r.balance.paid) || 0);
   // Otra forma de cobrar la cancelación (la prende la agencia): con menos de esas horas se paga 1 día de alquiler; con más, nada.
   const dayHours = Number(settings.cancel_day_fee_hours) || 0;
   if (dayHours > 0 && reason !== 'no_show') {
-    const late = hours < dayHours;
+    const late = exact < dayHours;
     const amount = late ? Math.round(Math.max(0, paid - (Number(r.total) || 0) / Math.max(1, Number(r.days) || 1)) * 100) / 100 : paid;
     return { hours_before: hours, percent: paid ? Math.round((amount / paid) * 100) : 100, paid, amount, rule: late ? `menos de ${dayHours} h antes: se cobra 1 día de alquiler` : `${dayHours} h o más antes` };
   }
@@ -41,8 +43,8 @@ function refundFor(r, settings, at = new Date(), reason = 'cancelada') {
     hours_before: hours,
     percent: pct,
     paid,
-    amount: Math.round(paid * pct) / 100,
-    rule: reason === 'no_show' ? 'no se presentó' : hours >= p.full ? `${p.full} h o más antes` : hours >= p.partial ? `entre ${p.full} y ${p.partial} h antes` : `menos de ${p.partial} h antes`,
+    amount: round2((paid * pct) / 100),
+    rule: reason === 'no_show' ? 'no se presentó' : exact >= p.full ? `${p.full} h o más antes` : exact >= p.partial ? `entre ${p.full} y ${p.partial} h antes` : `menos de ${p.partial} h antes`,
   };
 }
 

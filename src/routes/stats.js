@@ -3,7 +3,7 @@
 const express = require('express');
 const { requireAdmin } = require('../auth');
 const { normDate, toAgency, nowLocal, toCsv, dmy } = require('../util');
-const { cashRows } = require('../cash');
+const { cashRows, stampRange } = require('../cash');
 const { chargeInsurance, EXPENSE_KINDS } = require('./catalog');
 
 /**
@@ -82,6 +82,7 @@ function moneyMovements(db, from, to) {
 /** Las estadísticas de una base: cada agencia ve las suyas y el dueño de Floty, las de cada agencia. */
 function computeStats(db, query = {}) {
   const { from, to } = periodOf(query);
+  chargeInsurance(db, nowLocal().slice(0, 10)); // el seguro del mes, antes de sumar los gastos (igual que en la planilla de movimientos)
   const periodDays = Math.max(1, Math.round((new Date(`${to}T12:00`) - new Date(`${from}T12:00`)) / 86400000) + 1);
   const inPeriod = 'substr(r.pickup_at, 1, 10) BETWEEN ? AND ?';
   const all = (sql, ...p) => db.prepare(sql).all(from, to, ...p);
@@ -205,8 +206,8 @@ function computeStats(db, query = {}) {
   // Caja del período: lo cobrado según la fecha del pago (no la del retiro), menos taller y gastos.
   // Es la cuenta que sirve para alquileres largos a choferes, que pagan todas las semanas.
   const income = db
-    .prepare("SELECT COALESCE(SUM(CASE WHEN kind = 'pago' THEN amount WHEN kind = 'devolucion' THEN -amount ELSE 0 END), 0) AS n FROM payments WHERE substr(created_at, 1, 10) BETWEEN ? AND ?")
-    .get(from, to).n;
+    .prepare("SELECT COALESCE(SUM(CASE WHEN kind = 'pago' THEN amount WHEN kind = 'devolucion' THEN -amount ELSE 0 END), 0) AS n FROM payments WHERE created_at >= ? AND created_at < ?")
+    .get(...stampRange(from, to)).n; // el día se corta con el reloj de la agencia, como en la caja
 
   return {
     from,

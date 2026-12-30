@@ -189,7 +189,8 @@ const DISPLAY_ORDER = {
 };
 
 function kindSpec(kind) {
-  const spec = KINDS[kind];
+  // hasOwn: "constructor" o "__proto__" no son tipos de importación.
+  const spec = typeof kind === 'string' && Object.hasOwn(KINDS, kind) ? KINDS[kind] : null;
   if (!spec) fail(400, 'Tipo de importación desconocido');
   return spec;
 }
@@ -259,7 +260,7 @@ function detectMonthFirst(values) {
  * Interpreta una fecha (con hora opcional): "15/01/2027", "15-1-27 10:30", "2027-01-15T10:30",
  * o el número de serie de Excel (46402). Devuelve { date: 'YYYY-MM-DD', time: 'HH:MM' | null } o null.
  */
-function parseDateValue(value, monthFirst = false) {
+function parseDateValue(value, monthFirst = false, past = false) {
   if (value === undefined || value === null || value === '') return null;
   const s = String(value).trim();
   let y;
@@ -282,7 +283,8 @@ function parseDateValue(value, monthFirst = false) {
     const b = Number(local[2]);
     [d, m] = monthFirst ? [b, a] : [a, b];
     y = Number(local[3]);
-    if (y < 100) y += 2000;
+    // Un nacimiento "15/03/85" es de 1985, no de 2085.
+    if (y < 100) y += past && 2000 + y > new Date().getFullYear() ? 1900 : 2000;
     rest = local[4];
   } else return null;
   const check = new Date(y, m - 1, d);
@@ -319,7 +321,8 @@ function vehicleStatus(value) {
   if (/alquil|en curso|rentad|ocupad|en calle/.test(s)) return 'alquilado';
   if (/taller|mant|servic|repar|chapa/.test(s)) return 'mantenimiento';
   if (/baja|fuera|vendid|inactiv|sinies|robad/.test(s)) return 'fuera_servicio';
-  if (/dispon|libre|activ|^ok$|operativ/.test(s)) return 'disponible';
+  // "No disponible" / "no operativo" no es disponible: se avisa como no reconocido.
+  if (/dispon|libre|activ|^ok$|operativ/.test(s)) return /^(no|sin) |^indispon/.test(s) ? null : 'disponible';
   return null;
 }
 
@@ -330,6 +333,8 @@ function reservationStatus(value) {
   if (/no.?show|no se present|ausent/.test(s)) return 'no_show';
   if (/final|devuel|cerrad|complet|termin|conclu/.test(s)) return 'finalizada';
   if (/curso|entregad|alquilad|activ|en calle|retirad/.test(s)) return 'en_curso';
+  // "A confirmar", "sin confirmar", "pendiente de confirmación" todavía no están confirmadas.
+  if (/(^| )(a|sin|por|no|pendiente de) confirm/.test(s)) return 'pendiente';
   if (/confirm|reservad|pagad|senad|abonad/.test(s)) return 'confirmada';
   if (/pend|consult|cotiz|presup|espera/.test(s)) return 'pendiente';
   return null;
@@ -427,7 +432,7 @@ function makeReader(spec, headers, rows, mapping, keepExtra) {
   return {
     cols,
     get: (row, key) => (cols[key] === undefined ? '' : String(row.cells[cols[key]] ?? '').trim()),
-    date: (row, key) => parseDateValue(cols[key] === undefined ? '' : row.cells[cols[key]], monthFirst[key]),
+    date: (row, key) => parseDateValue(cols[key] === undefined ? '' : row.cells[cols[key]], monthFirst[key], key === 'birth_date'),
     extra: (row) =>
       keepExtra
         ? headers
@@ -551,15 +556,7 @@ function importReservation(db, ctx, row) {
   };
   let customerId = findCustomer(idx, customer);
   let newCustomer = false;
-  if (!customerId) {
-    if (!name) throw new RowError('Falta el nombre del cliente');
-    const r = db
-      .prepare('INSERT INTO customers (full_name, doc_number, email, phone, notes) VALUES (?, ?, ?, ?, ?)')
-      .run(name, customer.doc_number || null, customer.email || null, customer.phone || null, 'Importado del sistema anterior');
-    customerId = Number(r.lastInsertRowid);
-    idx.add({ id: customerId, ...customer });
-    newCustomer = true;
-  }
+  if (!customerId && !name) throw new RowError('Falta el nombre del cliente');
 
   // Fechas.
   const pick = read.date(row, 'pickup_date');
@@ -568,7 +565,8 @@ function importReservation(db, ctx, row) {
   let ret = read.date(row, 'return_date');
   if (!ret && read.get(row, 'days')) {
     const days = Math.round(parseAmount(read.get(row, 'days')) || 0);
-    if (days > 0) ret = { date: addDays(pick.date, days), time: null };
+    // Pasa por parseDateValue para descartar fechas imposibles (columna mal elegida: un teléfono como "días").
+    if (days > 0) ret = parseDateValue(addDays(pick.date, days));
   }
   if (!ret) throw new RowError(read.get(row, 'return_date') ? `Fecha de devolución no reconocida: ${read.get(row, 'return_date')}` : 'Falta la fecha de devolución');
   const retTime = parseTime(read.get(row, 'return_time')) || ret.time || pickTime;
@@ -580,8 +578,16 @@ function importReservation(db, ctx, row) {
   const externalId = read.get(row, 'external_id') || null;
   const dup = externalId
     ? db.prepare("SELECT code FROM reservations WHERE source = 'importado' AND external_id = ?").get(externalId)
-    : db.prepare('SELECT code FROM reservations WHERE customer_id = ? AND pickup_at = ? AND return_at = ?').get(customerId, pickup_at, return_at);
+    : customerId && db.prepare('SELECT code FROM reservations WHERE customer_id = ? AND pickup_at = ? AND return_at = ?').get(customerId, pickup_at, return_at);
   if (dup) return { action: 'omitido', id: null, label: `${name || 'Cliente'} · ${pick.date}`, message: `Ya estaba importada (${dup.code})` };
+  // El cliente nuevo se crea recién acá: una reserva ya importada no deja clientes de más.
+  if (!customerId) {
+    const r = db
+      .prepare('INSERT INTO customers (full_name, doc_number, email, phone, notes) VALUES (?, ?, ?, ?, ?)')
+      .run(name, customer.doc_number || null, customer.email || null, customer.phone || null, 'Importado del sistema anterior');
+    customerId = Number(r.lastInsertRowid);
+    newCustomer = true;
+  }
 
   // Vehículo y categoría.
   let vehicle = null;
@@ -630,7 +636,7 @@ function importReservation(db, ctx, row) {
   let total;
   let pricing;
   const totalText = read.get(row, 'total');
-  if (totalText && parseAmount(totalText) !== undefined) {
+  if (totalText && parseAmount(totalText) >= 0) {
     total = round2(parseAmount(totalText));
     pricing = { source: 'importado', total };
   } else {
@@ -708,10 +714,14 @@ function importReservation(db, ctx, row) {
         round2(paid),
         userId || null,
       );
-    } else if (paid === undefined && !/^(si|no|-)$/i.test(fold(paidText))) warn(`Pago no reconocido: ${paidText}`);
+    } else if ((paid === undefined || paid < 0) && !/^(si|no|-)$/i.test(fold(paidText))) warn(`Pago no reconocido: ${paidText}`);
   }
   log(db, rid, userId, 'importada', { origen: 'sistema anterior', fila: row.line, ...(externalId ? { numero: externalId } : {}) });
-  if (newCustomer) warn('Cliente nuevo: completá documento y licencia antes de entregar');
+  if (newCustomer) {
+    // Se recuerda al final: si la fila fallaba, su cliente se deshacía pero quedaba en el índice con un id que después toma otro.
+    idx.add({ id: customerId, ...customer });
+    warn('Cliente nuevo: completá documento y licencia antes de entregar');
+  }
   return { action: 'creado', id: rid, label: `${code} · ${name || 'Cliente'} · ${pick.date}` };
 }
 

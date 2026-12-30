@@ -215,6 +215,8 @@ function preDeliver(db, id, input, settings, userId) {
   if (r.status !== 'confirmada') fail(409, 'La pre-entrega se hace con la reserva confirmada');
   const place = String(input.left_place || '').trim().slice(0, 300);
   if (place.length < 3) fail(400, 'Escribí dónde queda el auto');
+  // Antes de guardar nada: si las condiciones faltan, no queda una pre-entrega a medias que el cliente complete al firmar un link viejo.
+  if (!Array.isArray(input.terms) || !input.terms.length || input.terms.length > 80) fail(400, 'Faltan las condiciones del contrato');
   if (settings.express_requires_payment === '1' && r.balance.pending > 0.005) fail(409, `La entrega express se hace con la reserva paga: falta cobrar ${r.balance.pending}`);
   const { vehicleId, outKm, outFuel } = R.checkoutCheck(db, r, input, userId);
   if (vehicleId !== r.vehicle_id) R.assignVehicle(db, r.id, vehicleId, userId);
