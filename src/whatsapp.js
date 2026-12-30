@@ -18,7 +18,10 @@ const configured = (s) => Boolean(s.callbell_token || (s.wa_phone_id && s.wa_tok
  */
 async function send(db, phone, text, cobro, ref) {
   const s = getSettings(db);
-  if (s.neutral_spanish === '1') text = neutro(text || '');
+  if (s.neutral_spanish === '1') {
+    text = neutro(text || '');
+    if (cobro) cobro = cobro.map((t) => neutro(String(t || ''))); // la plantilla de cobro lleva el estado de cuenta aparte del texto
+  }
   if (!configured(s)) fail(400, 'WhatsApp no está conectado');
   const to = String(phone || '').replace(/\D/g, '');
   if (to.length < 8) fail(400, 'El cliente no tiene un WhatsApp válido');
