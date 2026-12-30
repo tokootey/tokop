@@ -15,7 +15,7 @@ const tokens = new Map(); // host|client_id → { token, until }: el banco los d
 const cents = (n) => Math.round(Number(n) * 100);
 const SLUG = /^[A-Za-z0-9]{6,40}$/;
 
-async function call(s, method, path, body, auth = true) {
+async function call(s, method, path, body, auth = true, again = true) {
   let res;
   try {
     res = await fetch(String(s.neo_host).replace(/\/+$/, '') + path, {
@@ -27,6 +27,11 @@ async function call(s, method, path, body, auth = true) {
   } catch (e) {
     if (e.status) throw e;
     fail(502, 'No se pudo conectar con el banco. Probá de nuevo en un rato.');
+  }
+  // El banco dio de baja el token antes de su hora: se pide otro, una sola vez.
+  if (res.status === 401 && auth && again) {
+    tokens.delete(`${s.neo_host}|${s.neo_client_id}`);
+    return call(s, method, path, body, auth, false);
   }
   const data = await res.json().catch(() => ({}));
   if (res.status === 404) fail(404, 'Pago inexistente');
@@ -48,12 +53,13 @@ async function token(s) {
  * Le pregunta al banco por un link de pago y anota los cobros aprobados que falten.
  * El aviso del banco no viene firmado: lo único que se le cree es el código del link; el estado y el importe se le preguntan al banco.
  */
-async function settle(db, slug) {
+async function check(db, slug) {
   const s = getSettings(db);
   // Sólo links que armó esta agencia: con un código cualquiera no se molesta al banco.
   const own = configured(s) && SLUG.test(String(slug || '')) && db.prepare('SELECT id, code FROM reservations WHERE pay_slug = ?').get(String(slug));
   if (!own) fail(404, 'Pago inexistente');
-  const checkout = (await call(s, 'GET', `/api/v2/checkout/${slug}`)).data || {};
+  const checkout = (await call(s, 'GET', `/api/v2/checkout/${slug}`)).data;
+  if (!checkout) fail(502, 'El banco contestó a medias. Probá de nuevo en un rato.'); // no es "inexistente": hay que volver a preguntar
   if (String((checkout.metadatas || {}).payment_reference || '') !== own.code) fail(404, 'Pago inexistente');
   const r = R.getReservation(db, own.id);
   for (const tx of checkout.transactions || []) {
@@ -66,28 +72,67 @@ async function settle(db, slug) {
   return { checkout, reservation: R.getReservation(db, r.id) };
 }
 
+// El banco avisa una sola vez: si justo no se le pudo preguntar, se reintenta solo.
+// shortcut: los reintentos viven en memoria; si el servidor se reinicia antes, el cobro entra recién al volver a pedir el link. Guardarlos en la base si llega a pasar.
+const RETRY_MIN = [1, 5, 15, 60];
+const retrying = new Set(); // links con un reintento en espera
+
+function retryLater(db, slug, n = 0) {
+  retrying.add(slug);
+  setTimeout(async () => {
+    try {
+      await check(db, slug);
+    } catch (e) {
+      if (e.status === 502 && n + 1 < RETRY_MIN.length) return retryLater(db, slug, n + 1);
+      console.error(`Aviso de pago del banco sin verificar (${slug}):`, e.message);
+    }
+    retrying.delete(slug);
+  }, RETRY_MIN[n] * 60000).unref();
+}
+
+/** El aviso del banco (src/app.js). */
+async function settle(db, slug) {
+  try {
+    return await check(db, slug);
+  } catch (e) {
+    if (e.status === 502 && !retrying.has(slug)) retryLater(db, slug);
+    throw e;
+  }
+}
+
+/** Dos pedidos a la vez por la misma reserva (doble clic, dos empleados) comparten el link: si no, el banco arma dos y sólo se reconoce el último. */
+const making = new WeakMap(); // base → Map(reserva → link en camino)
+function link(db, id, req, query = '') {
+  if (!making.has(db)) making.set(db, new Map());
+  const inFlight = making.get(db);
+  const key = String(id);
+  if (!inFlight.has(key)) inFlight.set(key, makeLink(db, id, req, query).finally(() => inFlight.delete(key)));
+  return inFlight.get(key);
+}
+
 /**
  * Link de pago del banco por lo que falta pagar de la reserva.
  * Si el anterior sigue abierto y es por el mismo importe, es el mismo link; si cambió el importe, el viejo se anula.
  */
-async function link(db, id, req, query = '') {
+async function makeLink(db, id, req, query) {
   const s = getSettings(db);
   if (!configured(s)) fail(400, 'El banco no está conectado');
   let r = R.getReservation(db, id);
   if (!r) fail(404, 'Reserva inexistente');
+  const payable = () => ['pendiente', 'confirmada'].includes(r.status);
   if (r.pay_slug) {
     // Primero se mira el link anterior: si ya lo pagó y el aviso no llegó, el cobro entra ahora.
-    const old = await settle(db, r.pay_slug).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
+    const old = await check(db, r.pay_slug).catch((e) => (e.status === 404 ? null : Promise.reject(e)));
     if (old) {
       r = old.reservation;
       const open = ['created', 'pending'].includes(old.checkout.status);
-      if (open && old.checkout.amount === cents(r.balance.pending) && old.checkout.payment_link) return { url: old.checkout.payment_link, pending: r.balance.pending };
+      if (open && payable() && old.checkout.amount === cents(r.balance.pending) && old.checkout.payment_link) return { url: old.checkout.payment_link, pending: r.balance.pending };
       // Si no se deja anular es que lo están pagando: no se arma otro, para no cobrar dos veces.
       if (open) await call(s, 'GET', `/api/v2/checkout/${r.pay_slug}/cancel`).catch(() => fail(409, 'El cliente está pagando el link anterior. Probá de nuevo en un minuto.'));
     }
   }
   if (!(r.balance.pending > 0.005)) return { paid: true, pending: 0, status: r.status };
-  if (!['pendiente', 'confirmada'].includes(r.status)) fail(409, 'Esta reserva ya no se puede cobrar con link de pago');
+  if (!payable()) fail(409, 'Esta reserva ya no se puede cobrar con link de pago');
   const base = `${req.protocol}://${req.get('host')}`;
   // Al terminar, el banco devuelve al cliente a la página de la agencia, que le dice cómo salió (public/app.js, bookingPage).
   const back = (how) => `${base}/reservar${query}${query ? '&' : '?'}pago=${how}`;

@@ -183,9 +183,9 @@ function addCover(db, id, input, userId) {
   const busy = db
     .prepare(
       `SELECT v.plate FROM reservations x JOIN vehicles v ON v.id = x.vehicle_id LEFT JOIN shift_covers k ON k.cover_id = x.id
-       WHERE x.customer_id = ? AND x.id <> ? AND (x.shift IS NULL OR x.shift = ?) AND (x.status = 'en_curso' OR (k.from_date <= ? AND k.to_date >= ?))`,
+       WHERE x.customer_id = ? AND x.id <> ? AND (x.shift IS NULL OR x.shift = ?) AND (x.status = 'en_curso' OR (k.from_date <= ? AND k.to_date >= ?) OR (x.source = 'cubre' AND x.status = 'finalizada' AND k.id IS NULL AND x.pickup_at < ? AND x.return_at > ?))`,
     )
-    .get(c.id, r.id, r.shift, to, from);
+    .get(c.id, r.id, r.shift, to, from, slot(r.shift, to).end, slot(r.shift, from).start);
   if (busy) fail(409, `${c.full_name} ya maneja ${busy.plate} en ese turno`);
   const { total, days } = coverTotal(s, from, to);
   tx(db, () => {

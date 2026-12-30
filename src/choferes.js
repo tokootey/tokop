@@ -73,9 +73,13 @@ function rentalRate(db, r, period, settings) {
   };
 }
 
-/** Fin de un período que empieza en `at` (AAAA-MM-DDTHH:MM). El mes es de calendario: 31/01 + 1 mes = 28 o 29/02. */
-function addPeriod(at, period) {
-  if (period === 'mes') return addMonths(at.slice(0, 10), 1) + at.slice(10);
+/** Fin de un período que empieza en `at` (AAAA-MM-DDTHH:MM). El mes es de calendario: 31/01 + 1 mes = 28 o 29/02, y con `first` (inicio del alquiler) el siguiente vuelve al 31. */
+function addPeriod(at, period, first = at) {
+  if (period === 'mes') {
+    const day = at.slice(0, 10);
+    const cut = first.slice(8, 10) > day.slice(8) && addMonths(`${day.slice(0, 8)}31`, 0) === day; // quedó en el último día por ser un mes más corto
+    return addMonths(cut ? day.slice(0, 8) + first.slice(8, 10) : day, 1) + at.slice(10);
+  }
   const d = parseLocal(at);
   if (period === '12h') return fmtLocal(new Date(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours() + 12, d.getMinutes()));
   return fmtLocal(new Date(d.getFullYear(), d.getMonth(), d.getDate() + (period === 'dia' ? 1 : 7), d.getHours(), d.getMinutes()));
@@ -93,7 +97,7 @@ function chargeClock(settings, now = nowLocal()) {
 /** Cuántos períodos entran entre dos fechas (el último, aunque esté empezado, cuenta entero). */
 function periodsBetween(from, to, period) {
   let n = 0;
-  for (let end = from; end < to; end = addPeriod(end, period)) n++;
+  for (let end = from; end < to; end = addPeriod(end, period, from)) n++;
   return Math.max(1, n);
 }
 
@@ -190,11 +194,13 @@ function planPeriods(db, r, outAt) {
   const n = periodsBetween(r.pickup_at, r.return_at, period);
   const car = rentalRate(db, r, period, settings);
   const amount = round2(r.total / n);
+  // Con precio propio (auto o chofer), el descuento o el precio acordado de la reserva también vale: se reparte en la misma proporción.
+  const factor = r.pricing && r.pricing.base > 0 ? r.total / r.pricing.base : 1;
   const list = [];
   let start = outAt;
   for (let i = 1; i <= n; i++) {
-    const end = addPeriod(start, period);
-    list.push({ n: i, start_at: start, end_at: end, amount: car ? car(start) : amount });
+    const end = addPeriod(start, period, outAt);
+    list.push({ n: i, start_at: start, end_at: end, amount: car ? round2(car(start) * factor) : amount });
     start = end;
   }
   return list;
@@ -254,6 +260,7 @@ function renew(db, reservationId, now = nowLocal(), userId = null) {
   if (!last || last.end_at >= now) return 0;
   const settings = getSettings(db);
   const { period, amountAfter } = nextAmount(db, reservationId, settings);
+  const first = db.prepare('SELECT start_at FROM rental_periods WHERE reservation_id = ? ORDER BY n LIMIT 1').get(reservationId).start_at;
   const ins = db.prepare('INSERT INTO rental_periods (reservation_id, n, start_at, end_at, amount) VALUES (?, ?, ?, ?, ?)');
   const logIns = db.prepare("INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, 'renovado', ?)");
   // Auto alquilado que está en el taller: el chofer espera sin pagar, así que el período que empieza esos días vale 0 (pedido de Fede, 27/12).
@@ -264,7 +271,7 @@ function renew(db, reservationId, now = nowLocal(), userId = null) {
   tx(db, () => {
     while (last.end_at < now) {
       const day = last.end_at.slice(0, 10);
-      const next = { n: last.n + 1, start_at: last.end_at, end_at: addPeriod(last.end_at, period), amount: inShop.get(reservationId, day, day) ? 0 : amountAfter(last, last.end_at) };
+      const next = { n: last.n + 1, start_at: last.end_at, end_at: addPeriod(last.end_at, period, first), amount: inShop.get(reservationId, day, day) ? 0 : amountAfter(last, last.end_at) };
       ins.run(reservationId, next.n, next.start_at, next.end_at, next.amount);
       logIns.run(reservationId, userId, JSON.stringify({ periodo: next.n, desde: next.start_at, hasta: next.end_at, importe: next.amount }));
       last = next;
@@ -310,6 +317,8 @@ function restart(db, id, at, userId = null) {
   const amount = car ? car(start) : rest ? r.rest_day_rate : periodRate(r, period);
   tx(db, () => {
     db.prepare('DELETE FROM rental_periods WHERE reservation_id = ?').run(r.id);
+    // Los días de un cubre anteriores al inicio nuevo ya no se cobran: tampoco se descuentan.
+    db.prepare("DELETE FROM rental_charges WHERE reservation_id = ? AND kind = 'cubre' AND date < ?").run(r.id, start.slice(0, 10));
     db.prepare('INSERT INTO rental_periods (reservation_id, n, start_at, end_at, amount) VALUES (?, 1, ?, ?, ?)').run(r.id, start, addPeriod(start, period), amount);
     db.prepare('UPDATE reservations SET pickup_at = ? WHERE id = ?').run(start, r.id);
     db.prepare('UPDATE contracts SET out_at = ? WHERE reservation_id = ?').run(start, r.id);
@@ -590,6 +599,8 @@ function freeDays(db, r, input, userId) {
   const amount = round2(periods.reduce((a, p) => a + p.amount, 0));
   tx(db, () => {
     db.prepare('UPDATE rental_periods SET amount = 0 WHERE reservation_id = ? AND amount > 0 AND substr(start_at, 1, 10) BETWEEN ? AND ?').run(r.id, from, to);
+    // Si ese día manejó un cubre, lo que se le descontaba al titular ya está en el día que pasa a valer 0.
+    db.prepare("DELETE FROM rental_charges WHERE reservation_id = ? AND kind = 'cubre' AND date BETWEEN ? AND ?").run(r.id, from, to);
     syncReservation(db, r.id);
     // Ya devuelto: el total final del contrato también baja.
     db.prepare('UPDATE contracts SET final_total = final_total - ? WHERE reservation_id = ? AND final_total IS NOT NULL').run(amount, r.id);

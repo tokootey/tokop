@@ -413,6 +413,9 @@ function changeStatus(db, id, status, userId, detail) {
   return updated;
 }
 
+/** Pasó a un auto de otra categoría: el precio se mantiene como acordado, así una modificación o extensión posterior no lo recalcula. */
+const keepPrice = (r) => ({ ...(r.pricing || {}), source: (r.pricing && r.pricing.calculated_total !== undefined && r.pricing.source) || 'acordado', calculated_total: (r.pricing && r.pricing.calculated_total) ?? r.total, total: r.total });
+
 function assignVehicle(db, id, vehicleId, userId) {
   const r = getReservation(db, id);
   if (!r) fail(404, 'Reserva inexistente');
@@ -423,9 +426,7 @@ function assignVehicle(db, id, vehicleId, userId) {
   const otherCategory = v && v.category_id !== r.category_id;
   if (otherCategory) {
     if (!isVehicleFree(db, { ...r, vehicle_id: Number(vehicleId), exclude_reservation_id: r.id })) fail(409, 'El vehículo seleccionado no está disponible en esas fechas');
-    // El precio se mantiene: queda como precio acordado, así una modificación posterior tampoco lo recalcula.
-    const pricing = { ...(r.pricing || {}), source: (r.pricing && r.pricing.calculated_total !== undefined && r.pricing.source) || 'acordado', calculated_total: (r.pricing && r.pricing.calculated_total) ?? r.total, total: r.total };
-    db.prepare('UPDATE reservations SET category_id = ?, pricing = ? WHERE id = ?').run(v.category_id, JSON.stringify(pricing), r.id);
+    db.prepare('UPDATE reservations SET category_id = ?, pricing = ? WHERE id = ?').run(v.category_id, JSON.stringify(keepPrice(r)), r.id);
   } else if (vehicleId) {
     assertAvailability(db, { ...r, vehicle_id: Number(vehicleId) }, r.id);
   }
@@ -579,7 +580,7 @@ function extendReservation(db, id, input, userId) {
   if (!shorter && !isVehicleFree(db, { vehicle_id: r.vehicle_id, pickup_at: r.return_at, return_at, exclude_reservation_id: r.id })) {
     fail(409, 'El auto ya está reservado en esos días: cambiá de auto la otra reserva antes de extender');
   }
-  const quote = computeQuote(db, { ...r, return_at, exclude_reservation_id: r.id, dynamic_pct: (r.pricing && r.pricing.dynamic_pct) || 0 }, { rate: r.pricing && r.pricing.corrected_rate });
+  const quote = computeQuote(db, { ...r, no_deposit: r.pricing && r.pricing.no_deposit, return_at, exclude_reservation_id: r.id, dynamic_pct: (r.pricing && r.pricing.dynamic_pct) || 0 }, { rate: r.pricing && r.pricing.corrected_rate });
   const { days } = quote;
   const agreed = r.pricing && r.pricing.calculated_total !== undefined;
   const given = input.extra_amount !== undefined && input.extra_amount !== null && input.extra_amount !== '';
@@ -816,8 +817,9 @@ function checkin(db, id, input, userId) {
       `UPDATE contracts SET in_at=?, in_km=?, in_fuel=?, in_panapass=?, in_notes=?, in_user=?, damages=?, charges=?, final_total=? WHERE id=?`,
     ).run(inAt, inKm, inFuel, inPanapass, input.in_notes || null, userId || null, JSON.stringify(damages), JSON.stringify(charges), finalTotal, r.contract.id);
     db.prepare("UPDATE reservations SET status = 'finalizada', return_branch_id = ?, updated_at = ? WHERE id = ?").run(returnBranch, nowLocal(), r.id);
-    // Recibido sin inspección y ya entregado a otro cliente: la inspección tardía no pisa el km ni el estado del auto.
-    const outAgain = Boolean(r.contract.received_at) && db.prepare('SELECT status FROM vehicles WHERE id = ?').get(r.vehicle_id).status === 'alquilado';
+    // Recibido sin inspección y ya entregado a otro cliente (siga afuera o haya vuelto, con más km): la inspección tardía no pisa el km ni el estado del auto.
+    const now = db.prepare('SELECT status, km FROM vehicles WHERE id = ?').get(r.vehicle_id);
+    const outAgain = Boolean(r.contract.received_at) && (now.status === 'alquilado' || now.km > inKm);
     if (outAgain && input.send_to_maintenance) fail(409, 'El auto ya salió con otro contrato: no se puede mandar al taller desde acá');
     if (!outAgain) {
       // Con turnos, si el otro chofer sigue con el auto, queda alquilado.
@@ -907,7 +909,9 @@ function changeVehicle(db, id, input, userId) {
   if (!v) fail(400, 'Vehículo inexistente');
   // Con turnos alcanza con que esté libre el turno que va a manejar (el otro puede tenerlo otro chofer).
   const shift = input.shift || r.shift || null;
-  if ((!shift && v.status === 'alquilado') || !isVehicleFree(db, { vehicle_id: vehicleId, pickup_at: nowLocal(), return_at: r.return_at, exclude_reservation_id: r.id, shift })) fail(409, `El vehículo ${v.plate} no está libre`);
+  const from = nowLocal();
+  const until = r.return_at > from ? r.return_at : from; // vencido: su devolución ya pasó, se mira quién tiene el auto ahora
+  if ((!shift && v.status === 'alquilado') || !isVehicleFree(db, { vehicle_id: vehicleId, pickup_at: from, return_at: until, exclude_reservation_id: r.id, shift })) fail(409, `El vehículo ${v.plate} no está libre`);
   assertBranch(db, userId, vehicleId);
   const old = db.prepare('SELECT km FROM vehicles WHERE id = ?').get(r.vehicle_id);
   const inKm = Number(input.in_km);
@@ -941,6 +945,7 @@ function changeVehicle(db, id, input, userId) {
     db.prepare("UPDATE vehicles SET status = 'alquilado', km = ?, fuel = ? WHERE id = ?").run(outKm, outFuel, vehicleId);
     // Otra categoría: el precio ya cobrado no cambia; las renovaciones siguientes van con el precio del auto nuevo.
     db.prepare('UPDATE reservations SET vehicle_id = ?, category_id = ?, updated_at = ? WHERE id = ?').run(vehicleId, v.category_id, at, r.id);
+    if (v.category_id !== r.category_id && !r.periods.length) db.prepare('UPDATE reservations SET pricing = ? WHERE id = ?').run(JSON.stringify(keepPrice(r)), r.id);
     const fotos = (input.file_ids || []).length;
     log(db, r.id, userId, 'cambio_auto', { devuelve: oldPlate, km_devuelto: inKm, combustible_devuelto: inFuel, taller: input.send_to_maintenance ? 'sí' : undefined, lleva: v.plate, km_salida: outKm, combustible_salida: outFuel, fotos, notas: String(input.notes || '').trim().slice(0, 300) || undefined });
   });
@@ -1091,7 +1096,16 @@ function addPayment(db, id, input, userId) {
   let updated = getReservation(db, r.id);
   emit(db, 'reservation.payment', publicView(updated));
   // Reserva pendiente que queda paga entera: se confirma sola. Una seña o la garantía no alcanzan.
-  if (updated.status === 'pendiente' && kind === 'pago' && updated.balance.pending <= 0.005) updated = changeStatus(db, r.id, 'confirmada', userId, 'pago completo');
+  if (updated.status === 'pendiente' && kind === 'pago' && updated.balance.pending <= 0.005) {
+    try {
+      updated = changeStatus(db, r.id, 'confirmada', userId, 'pago completo');
+    } catch (e) {
+      if (e.status !== 409) throw e;
+      // El pago ya quedó guardado: si acá saliera el error, lo cargarían de nuevo.
+      log(db, r.id, userId, 'nota', `Quedó paga, pero no se confirmó sola: ${e.message}`);
+      updated = getReservation(db, r.id);
+    }
+  }
   return updated;
 }
 
