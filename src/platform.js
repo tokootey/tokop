@@ -185,7 +185,8 @@ function openPlatform(principalDb, principalFile) {
       if (!name) fail(400, 'Falta el nombre de la empresa');
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'El email del administrador no es válido');
       if (platform.emailTaken(email)) fail(409, 'Ese email ya lo usa un usuario de otra empresa');
-      const preset = COUNTRY_PRESETS[country] || COUNTRY_PRESETS.AR;
+      if (!Object.hasOwn(COUNTRY_PRESETS, country)) country = 'AR'; // "constructor" y similares no son países
+      const preset = COUNTRY_PRESETS[country];
 
       const baseSlug =
         name
@@ -193,8 +194,8 @@ function openPlatform(principalDb, principalFile) {
           .replace(/[̀-ͯ]/g, '')
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-|-$/g, '')
-          .slice(0, 40) || 'empresa';
+          .slice(0, 40)
+          .replace(/^-|-$/g, '') || 'empresa'; // el guion se saca después de cortar: un subdominio no puede terminar en guion
       let slug = baseSlug;
       for (let i = 2; RESERVED.has(slug) || reg.prepare('SELECT 1 FROM companies WHERE slug = ?').get(slug); i++) slug = `${baseSlug}-${i}`;
 
@@ -202,7 +203,7 @@ function openPlatform(principalDb, principalFile) {
       if (fs.existsSync(path.resolve(dir, dbFile))) fail(409, 'Ya hay una base de datos con ese nombre en el servidor');
       const db = openDb(path.resolve(dir, dbFile));
       setSetting(db, 'company_name', name);
-      setSetting(db, 'country', country in COUNTRY_PRESETS ? country : 'AR');
+      setSetting(db, 'country', country);
       for (const k of ['currency', 'locale', 'tax_name', 'tax_rate', 'tax_id_label']) setSetting(db, k, preset[k]);
       // Los valores de fábrica son de la agencia de Ushuaia: la empresa nueva los completa con los suyos.
       setSetting(db, 'jurisdiction', '');

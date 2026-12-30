@@ -43,7 +43,8 @@ function backupNow({ dataDir, backupDir, keep = 14, now = new Date() }) {
   const stamp = stampOf(new Date(t));
   const target = path.join(backupDir, stamp);
   const tmp = `${target}.tmp`;
-  fs.rmSync(tmp, { recursive: true, force: true });
+  // Restos de copias que fallaron o se cortaron: cada una queda con otro nombre y, sin esto, llenan el disco.
+  for (const d of fs.existsSync(backupDir) ? fs.readdirSync(backupDir) : []) if (d.endsWith('.tmp')) fs.rmSync(path.join(backupDir, d), { recursive: true, force: true });
   for (const rel of databases(dataDir)) {
     const out = path.join(tmp, rel);
     fs.mkdirSync(path.dirname(out), { recursive: true });
@@ -66,13 +67,14 @@ function backupNow({ dataDir, backupDir, keep = 14, now = new Date() }) {
  * Reemplaza las bases por las de la copia `stamp`. Sólo con la app apagada.
  * Antes guarda las bases actuales en una copia nueva, así la restauración también se puede deshacer.
  */
-function restore({ dataDir, backupDir, stamp, keep = 14 }) {
+function restore({ dataDir, backupDir, stamp }) {
   if (!STAMP.test(String(stamp)) || !fs.existsSync(path.join(backupDir, stamp))) {
     throw new Error(`No existe la copia "${stamp}". Copias disponibles: ${listBackups(backupDir).join(', ') || 'ninguna'}`);
   }
   const files = databases(path.join(backupDir, stamp));
   if (!files.length) throw new Error(`La copia "${stamp}" está vacía`);
-  const before = backupNow({ dataDir, backupDir, keep: keep + 1 });
+  // Sin rotar: borrar acá las viejas podía llevarse la copia que se está restaurando (la próxima copia diaria rota).
+  const before = backupNow({ dataDir, backupDir, keep: Infinity });
   for (const rel of files) {
     const dest = path.join(dataDir, rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });

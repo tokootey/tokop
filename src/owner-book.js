@@ -1,6 +1,6 @@
 'use strict';
 
-const { fail } = require('./util');
+const { fail, fmtLocal } = require('./util');
 
 /**
  * Libreta del dueño de Floty (Panel de Floty): sus vencimientos (dominio, servidor, etc.),
@@ -13,7 +13,11 @@ const COMPANY_FIELDS = ['contact_name', 'contact_phone', 'notes', 'plan_price', 
 const REPEATS = ['anual', 'mensual', 'una_vez'];
 const CURRENCIES = ['ARS', 'USD'];
 
-const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(new Date(`${s}T12:00:00Z`).getTime());
+// Ida y vuelta: el 31/02 se lee como 03/03 sin dar error.
+const isDate = (s) => {
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(s) && new Date(`${s}T12:00:00Z`);
+  return !!d && !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+};
 const date = (v, label) => {
   const s = String(v ?? '').trim();
   if (!s) return null;
@@ -159,7 +163,7 @@ function ownerBook(reg) {
     payCompany(id, b = {}) {
       const c = reg.prepare('SELECT * FROM companies WHERE id = ? AND active = 1').get(Number(id)) || fail(404, 'Empresa inexistente');
       const p = log.run('company', c.id, now(), c.next_charge, amount(b.amount, 'Monto') ?? c.plan_price, text(b.note, 200));
-      const base = c.next_charge || new Date().toISOString().slice(0, 10);
+      const base = c.next_charge || fmtLocal(new Date()).slice(0, 10); // hoy del servidor: de noche, la fecha universal ya es la de mañana
       reg.prepare('UPDATE companies SET next_charge = ? WHERE id = ?').run(addMonths(base, 1), c.id);
       return { id: c.id, next_charge: addMonths(base, 1), payment_id: Number(p.lastInsertRowid) };
     },

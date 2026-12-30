@@ -13,10 +13,15 @@ const utc = (d) => d.toISOString().slice(0, 19).replace('T', ' ');
  * No entran los pagos con un repuesto ni los que se trajeron del sistema anterior.
  * La sucursal es donde se cobró; en los movimientos viejos, la de retiro de la reserva.
  */
-function cashRows(db, from, to, branch) {
+/** Desde y hasta (sin incluirlo) de esas fechas de la agencia, como las guarda payments.created_at. */
+function stampRange(from, to) {
   const start = parseLocal(`${from}T00:00`);
   const last = parseLocal(`${to}T00:00`);
   const end = new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1);
+  return [utc(fromAgency(start)), utc(fromAgency(end))];
+}
+
+function cashRows(db, from, to, branch) {
   return db
     .prepare(
       `SELECT p.id, p.created_at, p.kind, COALESCE(p.method, 'efectivo') AS method, p.amount, p.reference, r.id AS reservation_id, r.code,
@@ -29,7 +34,7 @@ function cashRows(db, from, to, branch) {
          ${branch ? `AND COALESCE(p.branch_id, r.pickup_branch_id) = ${Number(branch)}` : ''}
        ORDER BY p.created_at, p.id`,
     )
-    .all(utc(fromAgency(start)), utc(fromAgency(end)))
+    .all(...stampRange(from, to))
     .map(({ created_at, ...p }) => ({ ...p, at: fmtLocal(toAgency(new Date(`${created_at.replace(' ', 'T')}Z`))), amount: round2((SIGN[p.kind] || 1) * p.amount) }));
 }
 
@@ -48,4 +53,4 @@ function cashDay(db, date, branch, to = date) {
   };
 }
 
-module.exports = { cashDay, cashRows };
+module.exports = { cashDay, cashRows, stampRange };

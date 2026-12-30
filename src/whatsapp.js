@@ -61,7 +61,7 @@ async function send(db, phone, text, cobro, ref) {
   } catch {
     fail(502, 'No se pudo conectar con WhatsApp. Probá de nuevo o mandalo con el botón de siempre.');
   }
-  const data = await res.json().catch(() => ({}));
+  const data = (await res.json().catch(() => null)) || {}; // un servicio caído puede contestar "null"
   // Callbell devuelve el error como texto; Meta, como objeto.
   const why = typeof data.error === 'string' ? data.error : data.error && (data.error.error_data?.details || data.error.message);
   if (!res.ok) fail(502, `WhatsApp no lo mandó: ${why || res.status}`);

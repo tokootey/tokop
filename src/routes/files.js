@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const express = require('express');
-const { fail, nowLocal } = require('../util');
+const { fail, nowLocal, tx } = require('../util');
 const { zoned, getSettings } = require('../db');
 const { audit, requireAdmin } = require('../auth');
 const payproofs = require('../payproofs');
@@ -101,15 +101,22 @@ function saveCustomerDocument(db, uploadsDir, customerId, { kind, name, mime, bo
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, body);
   const old = kind !== 'conductor' && db.prepare('SELECT * FROM customer_files WHERE customer_id = ? AND kind = ?').get(customerId, kind);
-  if (old) {
-    db.prepare('DELETE FROM customer_files WHERE id = ?').run(old.id);
-    fs.rmSync(path.join(uploadsDir, old.path), { force: true });
+  let id;
+  try {
+    // Si la base falla, el documento anterior sigue como estaba y el archivo nuevo no queda suelto en el disco.
+    id = tx(db, () => {
+      if (old) db.prepare('DELETE FROM customer_files WHERE id = ?').run(old.id);
+      return Number(
+        db
+          .prepare('INSERT INTO customer_files (customer_id, kind, name, mime, size, path, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(customerId, kind, name || `${kind}.${TYPES[mime]}`, mime, body.length, rel, userId || null, nowLocal().replace('T', ' ')).lastInsertRowid,
+      );
+    });
+  } catch (err) {
+    fs.rmSync(abs, { force: true });
+    throw err;
   }
-  const id = Number(
-    db
-      .prepare('INSERT INTO customer_files (customer_id, kind, name, mime, size, path, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(customerId, kind, name || `${kind}.${TYPES[mime]}`, mime, body.length, rel, userId || null, nowLocal().replace('T', ' ')).lastInsertRowid,
-  );
+  if (old) fs.rmSync(path.join(uploadsDir, old.path), { force: true });
   return db.prepare('SELECT id, kind, name, mime, size, created_at FROM customer_files WHERE id = ?').get(id);
 }
 
@@ -119,11 +126,17 @@ function saveReservationFile(db, uploadsDir, reservationId, { stage, name, mime,
   const abs = path.join(uploadsDir, rel);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, body);
-  const id = Number(
-    db
-      .prepare('INSERT INTO reservation_files (reservation_id, stage, name, mime, size, path, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(reservationId, stage, name, mime, body.length, rel, userId || null, nowLocal().replace('T', ' ')).lastInsertRowid,
-  );
+  let id;
+  try {
+    id = Number(
+      db
+        .prepare('INSERT INTO reservation_files (reservation_id, stage, name, mime, size, path, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(reservationId, stage, name, mime, body.length, rel, userId || null, nowLocal().replace('T', ' ')).lastInsertRowid,
+    );
+  } catch (err) {
+    fs.rmSync(abs, { force: true }); // la base falló: el archivo no queda suelto en el disco
+    throw err;
+  }
   db.prepare('INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, ?, ?)').run(reservationId, userId || null, 'archivo_subido', `${stage}: ${name}`);
   return db.prepare('SELECT id, stage, name, mime, size, created_at FROM reservation_files WHERE id = ?').get(id);
 }
