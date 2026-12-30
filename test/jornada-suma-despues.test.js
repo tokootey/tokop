@@ -25,10 +25,10 @@ const pendingAt = (x, now) => {
   return x.get().balance.pending;
 };
 
-test('turno mañana: la jornada nueva se suma pasadas las 10:00', () => {
+test('turno mañana: la jornada nueva se suma a las 10:00', () => {
   const x = rental('manana', '2026-11-02T07:00');
   assert.equal(pendingAt(x, '2026-11-03T07:30'), 58000);
-  assert.equal(pendingAt(x, '2026-11-03T10:00'), 58000);
+  assert.equal(pendingAt(x, '2026-11-03T09:59'), 58000);
   assert.equal(pendingAt(x, '2026-11-03T10:01'), 116000);
   assert.equal(x.get().periods[1].start_at, '2026-11-03T07:00', 'el período sigue empezando a las 7:00');
 });
@@ -54,4 +54,36 @@ test('entre las 7:00 y las 10:00 el 5% en efectivo es sobre la jornada que debe,
   assert.deepEqual([day('2026-11-03T08:00').net, day('2026-11-03T08:00').arrears], [55100, undefined]);
   C.renewDue(x.db, '2026-11-03T11:00');
   assert.deepEqual([day('2026-11-03T11:00').gross, day('2026-11-03T11:00').arrears], [116000, 58000]);
+});
+
+test('auto entregado tarde: la jornada se suma a la hora del turno, no a la de la entrega (César, 30/12: 18:00 y 06:00)', () => {
+  for (const days of [1, 7]) {
+    const x = rental('manana', '2026-11-02T10:54', '11', days);
+    const due = (now) => {
+      C.renewDue(x.db, now);
+      return P.dueToday(x.get(), now, C.chargeClock(getSettings(x.db), now, x.get()));
+    };
+    assert.equal(due('2026-11-02T11:00'), 58000, 'la primera, desde la entrega');
+    assert.equal(due('2026-11-03T17:59'), 58000);
+    assert.equal(due('2026-11-03T18:00'), 116000);
+    assert.equal(due('2026-11-04T17:59'), 116000);
+    assert.equal(due('2026-11-04T18:00'), 174000);
+  }
+  const n = rental('noche', '2026-11-02T21:30', '11', 7);
+  const due = (now) => P.dueToday(n.get(), now, C.chargeClock(getSettings(n.db), now, n.get()));
+  assert.equal(due('2026-11-04T05:59'), 58000);
+  assert.equal(due('2026-11-04T06:00'), 116000);
+});
+
+test('los km de la semana se cobran el lunes al mediodía aunque la jornada se sume 11 horas después', () => {
+  const x = rental('manana', '2026-11-02T07:00', '11', 14);
+  x.db.exec('UPDATE categories SET km_per_period = 250, extra_km_rate = 250');
+  setSetting(x.db, 'km_charged_until', '2026-11-02');
+  C.kmReading(x.db, x.get(), 1300, null, '2026-11-02T19:00');
+  const km = (now) => {
+    C.renewDue(x.db, now);
+    return x.get().charges.filter((c) => c.kind === 'km').reduce((a, c) => a + c.amount, 0);
+  };
+  assert.equal(km('2026-11-09T11:59'), 0);
+  assert.equal(km('2026-11-09T12:01'), 12500);
 });

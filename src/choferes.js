@@ -27,6 +27,7 @@ function carPeriod(db, vehicleId, settings) {
  * Cada alquiler paga por día su turno, con su precio, uno distinto de viernes a domingo y un día libre por semana.
  */
 const SHIFTS = { manana: 'mañana', noche: 'noche' };
+const HOURS = { manana: ['07:00', '19:00'], noche: ['19:00', '07:00'] }; // [empieza, termina] (de noche termina al día siguiente)
 const restDayOf = (r) => (r && r.rest_weekday !== null && r.rest_weekday !== undefined && r.rest_weekday !== '' ? Number(r.rest_weekday) : null);
 const hasTerms = (r) => !!r && (!!r.shift || r.day_rate > 0 || r.weekend_rate > 0 || restDayOf(r) !== null);
 
@@ -88,10 +89,15 @@ function addPeriod(at, period, first = at) {
 /**
  * Hora con la que se decide qué jornadas ya se deben (ajuste charge_delay_hours): con 3, la de las 7:00 se suma a las 10:00 y la de las 19:00, a las 22:00.
  * Así, al cambiar el turno, el link todavía sale con lo adeudado y sin la jornada nueva.
+ * Con `r` (alquiler con turno) cuenta desde que empieza su turno, aunque le hayan entregado el auto más tarde: si la jornada del día ya se suma, vale todo ese día.
  */
-function chargeClock(settings, now = nowLocal()) {
+function chargeClock(settings, now = nowLocal(), r = null) {
   const hours = periodOf(settings) === 'dia' ? Number(settings.charge_delay_hours) || 0 : 0;
-  return hours > 0 ? fmtLocal(new Date(parseLocal(now).getTime() - hours * 3600000)) : now;
+  if (!(hours > 0)) return now;
+  const at = fmtLocal(new Date(parseLocal(now).getTime() - hours * 3600000));
+  if (!r || !HOURS[r.shift]) return at;
+  const day = at.slice(11) >= HOURS[r.shift][0] ? at : fmtLocal(new Date(parseLocal(at).getTime() - DAY));
+  return `${day.slice(0, 10)}T23:59`;
 }
 
 /** Cuántos períodos entran entre dos fechas (el último, aunque esté empezado, cuenta entero). */
@@ -331,17 +337,16 @@ function restart(db, id, at, userId = null) {
     db.prepare("INSERT INTO reservation_log (reservation_id, user_id, action, detail) VALUES (?, ?, 'inicio_corregido', ?)").run(r.id, userId, JSON.stringify({ antes: r.pickup_at, ahora: start }));
     syncReservation(db, r.id);
   });
-  renew(db, r.id, chargeClock(settings, now), userId);
+  renew(db, r.id, chargeClock(settings, now, r), userId);
 }
 
 function renewDue(db, now = nowLocal()) {
   const settings = getSettings(db);
   if (!isChoferes(settings)) return;
-  now = chargeClock(settings, now);
   const due = db
-    .prepare("SELECT id FROM reservations WHERE status = 'en_curso' AND return_at <= ? AND EXISTS (SELECT 1 FROM rental_periods p WHERE p.reservation_id = reservations.id)")
-    .all(now);
-  for (const r of due) renew(db, r.id, now);
+    .prepare("SELECT id, shift FROM reservations WHERE status = 'en_curso' AND return_at <= ? AND EXISTS (SELECT 1 FROM rental_periods p WHERE p.reservation_id = reservations.id)")
+    .all(`${now.slice(0, 10)}T23:59`);
+  for (const r of due) renew(db, r.id, chargeClock(settings, now, r));
   chargeKmWeeks(db, now);
 }
 
@@ -477,7 +482,7 @@ function discountOffers(db, r, now = nowLocal()) {
   if (!(dayPct || weekPct) || r.status !== 'en_curso' || !r.periods.length || !isChoferes(settings)) return [];
   const { period, amountAfter } = nextAmount(db, r.id, settings);
   if (period !== 'dia') return [];
-  now = chargeClock(settings, now); // hasta que se suma la jornada nueva, "hoy" es la anterior
+  now = chargeClock(settings, now, r); // hasta que se suma la jornada nueva, "hoy" es la anterior
   const extras = r.late_fee.total + r.charges.filter((c) => !isCredit(c)).reduce((a, c) => a + c.amount, 0);
   const rent = r.balance.pending - extras;
   const owed = rent >= 0 ? rent : Math.min(0, r.balance.pending); // lo que sobra paga primero las multas; recién después es saldo a favor
@@ -510,7 +515,7 @@ function discountOffers(db, r, now = nowLocal()) {
   const from = day.start_at;
   const offers = [];
   // Pago cargado con fecha vieja: si ya cargaron pagos de días posteriores, el primer día impago queda después de esa fecha; lo debe igual, así que el límite es hoy (César, 28/12).
-  const today = chargeClock(settings);
+  const today = chargeClock(settings, nowLocal(), r);
   if (dayPct && from <= addPeriod(now > today ? now : today, 'dia')) offers.push(offer('dia', dayPct, day.amount - credit, from));
   if (weekPct) {
     let gross = -credit;
@@ -604,7 +609,7 @@ function syncCovers(db, reservationId, now = nowLocal()) {
   const covers = db.prepare('SELECT s.*, c.full_name FROM shift_covers s JOIN reservations r ON r.id = s.cover_id JOIN customers c ON c.id = r.customer_id WHERE s.reservation_id = ?').all(reservationId);
   if (!covers.length) return;
   const settings = getSettings(db);
-  const at = chargeClock(settings, now);
+  const at = chargeClock(settings, now, db.prepare('SELECT shift FROM reservations WHERE id = ?').get(reservationId));
   const rate = Number(settings.cover_rate) || 0;
   const weekend = Number(settings.cover_weekend_rate) || rate;
   const put = db.prepare(
@@ -736,4 +741,4 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
   return { owing, license_expired, rest_days, service_due: serviceDue(db, branch) };
 }
 
-module.exports = { isDue, dueToday, coverRef, firstPeriod, isCredit, syncReservation, chargeClock, PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, planPeriods, openPeriods, renew, renewDue, restart, kmReading, kmJump, chargeKmWeeks, chargeKmReturn, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, repriceDays, dashboardChoferes, serviceDue };
+module.exports = { HOURS, isDue, dueToday, coverRef, firstPeriod, isCredit, syncReservation, chargeClock, PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, planPeriods, openPeriods, renew, renewDue, restart, kmReading, kmJump, chargeKmWeeks, chargeKmReturn, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, repriceDays, dashboardChoferes, serviceDue };

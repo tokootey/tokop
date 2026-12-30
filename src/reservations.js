@@ -87,7 +87,7 @@ function getReservation(db, id) {
   r.balance = balance(r);
   // Alquiler a chofer en curso: lo que debe hasta hoy, sin los días de la semana que todavía no empezaron.
   const now = nowLocal();
-  r.balance.due_today = r.status === 'en_curso' && r.periods && r.periods.length ? choferes.dueToday(r, now, choferes.chargeClock(getSettings(db), now)) : r.balance.pending;
+  r.balance.due_today = r.status === 'en_curso' && r.periods && r.periods.length ? choferes.dueToday(r, now, choferes.chargeClock(getSettings(db), now, r)) : r.balance.pending;
   r.discount_offers = choferes.discountOffers(db, r);
   r.log = db
     .prepare('SELECT l.*, u.name AS user_name FROM reservation_log l LEFT JOIN users u ON u.id = l.user_id WHERE reservation_id = ? ORDER BY l.id')
