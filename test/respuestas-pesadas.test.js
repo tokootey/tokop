@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { openDb } = require('../src/db');
-const { createApp } = require('../src/app');
+const { createApp, heavyLog } = require('../src/app');
 
 test('anota las respuestas pesadas, sin el token de los links, y no las livianas', async (t) => {
   const lines = [];
@@ -23,4 +23,10 @@ test('anota las respuestas pesadas, sin el token de los links, y no las livianas
   assert.match(heavy[0], /^\[respuesta pesada\] \d+ KB 200 GET 127\.0\.0\.1\/app\.js empresa=3$/);
   assert.ok(!heavy[0].includes('abcdef'));
   assert.equal('/firmar/AbCdEfGhIjKlMnOpQrStUvWx_12-34'.replace(/[\w-]{20,}/g, ':token'), '/firmar/:token');
+});
+
+test('en la demo del navegador no hay conexión que medir: deja pasar el pedido', () => {
+  let siguio = false;
+  heavyLog({}, {}, () => { siguio = true; });
+  assert.ok(siguio);
 });
