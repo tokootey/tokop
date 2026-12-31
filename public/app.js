@@ -1436,7 +1436,7 @@ function buildStatementPdf(r, d) {
     return y + 3;
   };
   const shift = r.shift ? `turno ${SHIFT_TITLE[r.shift][0].toLowerCase()}` : '';
-  const due = r.periods.length ? r.periods.filter((p) => d.due_periods.includes(p.n)) : r.cover_days || []; // el cubre debe todas sus jornadas
+  const due = (r.periods.length ? r.periods : r.cover_days || []).filter((p) => d.due_periods.includes(p.n));
   const owed = [
     ...due.map((p) => ({ at: p.start_at, when: `${dm(p.start_at)} al ${dm(p.end_at)}`, what: p.amount > 0 ? [r.periods.length ? 'Alquiler' : 'Cubre', shift].filter(Boolean).join(' ') : 'Día libre', amount: p.amount })),
     // Las garantías no son parte del alquiler, y los descuentos van con los pagos.
@@ -2961,7 +2961,7 @@ on(/^\/reservas\/(\d+)(?:\?accion=(\w+))?$/, async (view, id, accion) => {
         <dl class="info">
           <dt>Total a cobrar</dt><dd><b>${money(r.balance.due)}</b></dd>
           <dt>Pagado</dt><dd>${money(r.balance.paid)}</dd>
-          ${r.balance.due_today < r.balance.pending - 0.005 ? `<dt>Debe hasta hoy</dt><dd><b class="${r.balance.due_today > 0 ? 'error' : ''}">${money(r.balance.due_today)}</b></dd><dt>Con lo que falta de la semana</dt><dd>${money(r.balance.pending)}</dd>` : `<dt>Saldo</dt><dd><b class="${r.balance.pending > 0 ? 'error' : ''}">${money(r.balance.pending)}</b></dd>`}
+          ${r.balance.due_today < r.balance.pending - 0.005 ? `<dt>Debe hasta hoy</dt><dd><b class="${r.balance.due_today > 0 ? 'error' : ''}">${money(r.balance.due_today)}</b></dd><dt>${r.source === 'cubre' ? 'Con los días que faltan' : 'Con lo que falta de la semana'}</dt><dd>${money(r.balance.pending)}</dd>` : `<dt>Saldo</dt><dd><b class="${r.balance.pending > 0 ? 'error' : ''}">${money(r.balance.pending)}</b></dd>`}
           <dt>Garantía retenida</dt><dd>${money(r.balance.deposit_held)} <small class="muted">(sugerida ${money(r.deposit)})</small></dd>
           ${r.balance.deposit_checkin > 0 ? `<dt>De eso, check-in</dt><dd>${money(r.balance.deposit_checkin)} <small class="muted">(tarjeta de crédito, no entra en la caja)</small></dd>` : ''}
         </dl>

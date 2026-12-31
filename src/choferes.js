@@ -149,11 +149,13 @@ function lateFee(periods, payments, settings, now = nowLocal()) {
   return { total: round2(days * perDay), days };
 }
 
-/** La primera jornada se debe desde la entrega; las demás, desde que se suman (ajuste charge_delay_hours). `at`: chargeClock. */
-const isDue = (p, now, at) => p.start_at <= (p.n > 1 ? at : now);
+/** Cada jornada se debe desde que se suma (ajuste charge_delay_hours), también la primera (César, 31/12). `at`: chargeClock. */
+const isDue = (p, at) => p.start_at <= at;
+/** Los días que se cobran: los del alquiler o, en un cubre, sus jornadas. */
+const chargedDays = (r) => (r.periods.length ? r.periods : r.cover_days || []);
 /** Lo que debe hasta hoy: el saldo sin los días que todavía no empezaron (la semana se carga por adelantado al entregar el auto). */
 const dueToday = (r, now = nowLocal(), at = now) =>
-  Math.max(0, Math.min(r.balance.pending, round2(r.balance.pending - r.periods.filter((p) => !isDue(p, now, at)).reduce((a, p) => a + p.amount, 0))));
+  Math.max(0, Math.min(r.balance.pending, round2(r.balance.pending - chargedDays(r).filter((p) => !isDue(p, at)).reduce((a, p) => a + p.amount, 0))));
 
 /** Lo que baja lo que debe del alquiler sin ser plata suya: un descuento por forma de pago o el día que paga un cubre. */
 const isCredit = (c) => c.kind === 'descuento' || c.kind === 'cubre';
@@ -616,9 +618,9 @@ function syncCovers(db, reservationId, now = nowLocal()) {
     "INSERT INTO rental_charges (reservation_id, kind, date, reference, description, amount) SELECT ?, 'cubre', ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM rental_charges WHERE reservation_id = ? AND kind = 'cubre' AND reference = ? AND date = ?)",
   );
   for (const k of covers) {
-    const days = db.prepare('SELECT start_at, amount, n FROM rental_periods WHERE reservation_id = ? AND amount > 0 AND substr(start_at, 1, 10) BETWEEN ? AND ?').all(reservationId, k.from_date, k.to_date);
+    const days = db.prepare('SELECT start_at, amount FROM rental_periods WHERE reservation_id = ? AND amount > 0 AND substr(start_at, 1, 10) BETWEEN ? AND ?').all(reservationId, k.from_date, k.to_date);
     for (const p of days) {
-      if (p.start_at > (p.n > 1 ? at : now)) continue;
+      if (!isDue(p, at)) continue;
       const date = p.start_at.slice(0, 10);
       const amount = Math.min(p.amount, isWeekend(parseLocal(p.start_at).getDay(), 5) ? weekend : rate);
       if (amount > 0) put.run(reservationId, date, coverRef(k.id), `Lo paga ${k.full_name}`, -amount, reservationId, coverRef(k.id), date);
@@ -787,4 +789,4 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
   return { owing, license_expired, rest_days, service_due: serviceDue(db, branch) };
 }
 
-module.exports = { HOURS, isDue, dueToday, coverRef, firstPeriod, isCredit, syncReservation, chargeClock, PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, planPeriods, openPeriods, renew, renewDue, restart, kmReading, kmJump, chargeKmWeeks, chargeKmReturn, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, restoreDays, repriceDays, dashboardChoferes, serviceDue };
+module.exports = { HOURS, isDue, chargedDays, dueToday, coverRef, firstPeriod, isCredit, syncReservation, chargeClock, PERIODS, SHIFTS, isChoferes, periodOf, carPeriod, rentalPeriod, rentalRate, normTerms, addPeriod, isRestDay, periodsBetween, periodRate, carRate, lateFee, rentalExtras, planPeriods, openPeriods, renew, renewDue, restart, kmReading, kmJump, chargeKmWeeks, chargeKmReturn, discountOffers, addDiscount, discountRef, addCharge, addPlan, syncPlans, cancelPlan, freeDays, restoreDays, repriceDays, dashboardChoferes, serviceDue };
