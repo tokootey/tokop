@@ -14,10 +14,10 @@ const DAY = 86400000;
 
 const isChoferes = (settings) => settings.business_mode === 'choferes';
 const periodOf = (settings) => (PERIODS[settings.rent_period] ? settings.rent_period : 'semana');
-/** Período de un alquiler: el de la agencia o, cobrando por día, el turno de 12 horas si el auto paga cada 12. */
+/** Período de un alquiler: el de la agencia o, cobrando por día, el turno de 12 horas si el auto paga cada 12 (con el calendario por turnos ese dato no se ve ni se usa). */
 function carPeriod(db, vehicleId, settings) {
   const period = periodOf(settings);
-  if (period !== 'dia' || !vehicleId || String(settings.pay_modes) !== '1') return period;
+  if (period !== 'dia' || !vehicleId || String(settings.pay_modes) !== '1' || String(settings.shift_board) === '1') return period;
   const v = db.prepare('SELECT pay_every FROM vehicles WHERE id = ?').get(vehicleId);
   return v && Number(v.pay_every) === 12 ? '12h' : period;
 }

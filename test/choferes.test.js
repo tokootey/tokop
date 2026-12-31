@@ -182,6 +182,7 @@ test('modalidad de pago cada 12 horas: un período por turno, con el monto del a
   setSetting(db, 'rent_period', 'semana');
   assert.equal(C.carPeriod(db, vehicle, { rent_period: 'semana', pay_modes: '1' }), 'semana');
   assert.equal(C.carPeriod(db, vehicle, { rent_period: 'dia', pay_modes: '1' }), '12h');
+  assert.equal(C.carPeriod(db, vehicle, { rent_period: 'dia', pay_modes: '1', shift_board: '1' }), 'dia', 'con el calendario por turnos no se usa');
   // Una agencia sin la opción activada (como todas hasta ahora) cobra cada 24 aunque el auto diga 12.
   assert.equal(C.carPeriod(db, vehicle, { rent_period: 'dia', pay_modes: '0' }), 'dia');
   assert.equal(C.carPeriod(db, vehicle, { rent_period: 'dia' }), 'dia');

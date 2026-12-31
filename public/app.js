@@ -154,6 +154,8 @@ const termsFields = () =>
       <label>Fin de semana<select name="weekend_from">${WEEKEND_FROM.map(([n, d]) => `<option value="${n}">${d}</option>`).join('')}</select></label>
       <label>Día libre <small class="muted">(no se cobra)</small><select name="rest_weekday"><option value="">Ninguno</option>${REST_DAYS.map(([n, d]) => `<option value="${n}">${d}</option>`).join('')}</select></label>`
     : '';
+/** Con el calendario por turnos se paga siempre por turno: el auto no elige 12 o 24 horas (César, 31/12). */
+const payEveryOn = () => payModes() && !settingOn('shift_board');
 const termsOf = (f) => (payModes() ? { shift: f.shift || '', day_rate: f.day_rate || '', weekend_rate: f.weekend_rate || '', weekend_from: f.weekend_from || '', rest_weekday: f.rest_weekday ?? '' } : {});
 /** "Turno mañana · $ 62.000 por día · vie a dom $ 60.000 · libre los martes" (vacío si el alquiler no tiene nada propio). */
 const termsText = (r) =>
@@ -6086,7 +6088,7 @@ const VEHICLE_FIELDS = [
   { name: 'plate', label: 'Placa', required: true },
   { name: 'category_id', label: 'Categoría', type: 'select', required: true, options: () => state.categories.map((c) => [c.id, `${c.code} · ${c.name}`]) },
   // Agencias con modalidad de pago: la modalidad y el monto van primero; su monto manda sobre la categoría.
-  { name: 'pay_every', label: 'Modalidad de pago', type: 'select', required: true, options: [[24, 'Cada 24 horas'], [12, 'Cada 12 horas']], default: 24, when: payModes },
+  { name: 'pay_every', label: 'Modalidad de pago', type: 'select', required: true, options: [[24, 'Cada 24 horas'], [12, 'Cada 12 horas']], default: 24, when: payEveryOn },
   { name: 'period_rate', label: 'Monto que abona en cada pago (0 = el de la categoría)', type: 'number', default: 0, when: payModes },
   { name: 'brand', label: 'Marca' },
   { name: 'model', label: 'Modelo' },
@@ -6259,7 +6261,7 @@ on(
     const card = (v) => `<article class="vcard st-${v.status}" data-id="${v.id}">
         ${v.photo ? `<img class="vcard-photo" alt="" loading="lazy" src="${catalogPhotoSrc('vehicles', v)}">` : ''}
         <div class="vcard-top">
-          <div class="vcard-name"><b>${esc([v.brand, v.model].filter(Boolean).join(' ') || v.category_name)}</b><small>${[v.year, `Cat. ${esc(v.category_code)}`, esc(v.color || ''), choferesMode() && v.period_rate > 0 ? `${moneyRound(v.period_rate)} ${payModes() && Number(v.pay_every) === 12 ? 'cada 12 h' : `por ${periodWord()}`}` : '', payModes() && !(v.period_rate > 0) && Number(v.pay_every) === 12 ? 'paga cada 12 h' : '', choferesMode() && v.rest_day_free ? 'domingos libres' : ''].filter(Boolean).join(' · ')}</small></div>
+          <div class="vcard-name"><b>${esc([v.brand, v.model].filter(Boolean).join(' ') || v.category_name)}</b><small>${[v.year, `Cat. ${esc(v.category_code)}`, esc(v.color || ''), choferesMode() && v.period_rate > 0 ? `${moneyRound(v.period_rate)} ${payEveryOn() && Number(v.pay_every) === 12 ? 'cada 12 h' : `por ${periodWord()}`}` : '', payEveryOn() && !(v.period_rate > 0) && Number(v.pay_every) === 12 ? 'paga cada 12 h' : '', choferesMode() && v.rest_day_free ? 'domingos libres' : ''].filter(Boolean).join(' · ')}</small></div>
           ${badge(v.status)}
         </div>
         <div class="vcard-id"><span class="plate">${esc(v.plate)}</span><span class="muted">${esc(v.branch_name || '')}</span></div>
