@@ -2,7 +2,7 @@
 // Pedido de Rental Driver (19 y 20/12): calendario con el chofer de día y de noche de cada auto, cambio de turno, cubre y baja.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { openDb, setSetting } = require('../src/db');
+const { openDb, setSetting, getSettings } = require('../src/db');
 const R = require('../src/reservations');
 const C = require('../src/choferes');
 const T = require('../src/turnos');
@@ -210,6 +210,24 @@ test('Hoy: el cubre que debe sale entre los que deben, con sus días, hasta que 
   assert.equal(owing().length, 0);
   C.addCharge(f.db, f.get(k.id), { kind: 'multa', amount: 5000, date: day(-1), description: 'Semáforo' });
   assert.equal(owing()[0].pending, 5000, 'pagó el cubre pero debe una multa');
+});
+
+test('cubre: cada día se suma a las 18:00 o a las 06:00, no todos juntos (César, 31/12)', () => {
+  const f = fleet({ charge_delay_hours: '11' });
+  const a = f.car('AA 1');
+  const s = getSettings(f.db);
+  const due = (id, now) => C.dueToday(f.get(id), now, C.chargeClock(s, now, f.get(id)));
+  const [d0, d1] = [rateOf(day(0)), rateOf(day(1))];
+  const cover = (rental, name) => {
+    T.addCover(f.db, rental, { customer_id: f.who(name), from: day(0), to: day(1) });
+    return f.db.prepare('SELECT cover_id FROM shift_covers WHERE reservation_id = ?').get(rental).cover_id;
+  };
+  const m = cover(f.rent(a, 'Ana', 'manana'), 'Beto');
+  const n = cover(f.rent(a, 'Caro', 'noche'), 'Dani');
+  assert.deepEqual([`${day(0)}T17:59`, `${day(0)}T18:00`, `${day(1)}T17:59`, `${day(1)}T18:00`].map((t) => due(m, t)), [0, d0, d0, d0 + d1]);
+  assert.deepEqual([`${day(1)}T05:59`, `${day(1)}T06:00`, `${day(2)}T05:59`, `${day(2)}T06:00`].map((t) => due(n, t)), [0, d0, d0, d0 + d1]);
+  R.addPayment(f.db, m, { kind: 'pago', method: 'efectivo', amount: d0 });
+  assert.deepEqual([due(m, `${day(0)}T18:00`), due(m, `${day(1)}T18:00`)], [0, d1], 'pagó el primer día: el segundo recién a su hora');
 });
 
 test('finalizar turno: el chofer sigue con su turno, pero el calendario marca que hoy ya entregó el auto', () => {

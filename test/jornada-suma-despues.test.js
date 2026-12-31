@@ -40,10 +40,11 @@ test('turno noche: pasadas las 22:00; sin el ajuste, apenas empieza', () => {
   assert.equal(pendingAt(rental('noche', '2026-11-02T19:00', '0'), '2026-11-03T19:01'), 116000);
 });
 
-test('semana ya cargada: "hasta hoy" suma cada día a su hora, y el primero desde la entrega', () => {
+test('semana ya cargada: "hasta hoy" suma cada día a su hora, también el primero (César, 31/12)', () => {
   const x = rental('manana', '2026-11-02T07:00', '3', 7);
   const due = (now) => P.dueToday(x.get(), now, C.chargeClock(getSettings(x.db), now));
-  assert.equal(due('2026-11-02T07:30'), 58000);
+  assert.equal(due('2026-11-02T09:59'), 0);
+  assert.equal(due('2026-11-02T10:00'), 58000);
   assert.equal(due('2026-11-03T09:00'), 58000);
   assert.equal(due('2026-11-03T10:00'), 116000);
 });
@@ -63,7 +64,8 @@ test('auto entregado tarde: la jornada se suma a la hora del turno, no a la de l
       C.renewDue(x.db, now);
       return P.dueToday(x.get(), now, C.chargeClock(getSettings(x.db), now, x.get()));
     };
-    assert.equal(due('2026-11-02T11:00'), 58000, 'la primera, desde la entrega');
+    assert.equal(due('2026-11-02T17:59'), 0, 'la primera también espera a las 18:00');
+    assert.equal(due('2026-11-02T18:00'), 58000);
     assert.equal(due('2026-11-03T17:59'), 58000);
     assert.equal(due('2026-11-03T18:00'), 116000);
     assert.equal(due('2026-11-04T17:59'), 116000);

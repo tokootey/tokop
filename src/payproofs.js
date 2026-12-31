@@ -45,8 +45,7 @@ function reservationOf(db, token) {
 }
 
 /** Lo que debe hasta hoy: el saldo sin los días que todavía no empezaron (se cargan por adelantado al entregar el auto). */
-/** La primera jornada se debe desde la entrega; las demás, desde que se suman (ajuste charge_delay_hours). `at`: chargeClock. */
-const { isDue, dueToday } = choferes;
+const { isDue, dueToday, chargedDays } = choferes;
 
 /**
  * De qué se compone lo que debe hasta hoy: lo pagado (y los descuentos) cubre primero lo más viejo,
@@ -55,7 +54,7 @@ const { isDue, dueToday } = choferes;
 const LABELS = { alquiler: 'Alquiler', km: 'Km de más', multa: 'Multas', otro: 'Otros cargos', cuota: 'Cuota del plan de pagos', atraso: 'Recargo por atraso' };
 function breakdown(r, now = nowLocal(), at = now) {
   const items = [
-    ...r.periods.filter((p) => isDue(p, now, at) && p.amount > 0).map((p) => ({ at: p.start_at, key: 'alquiler', amount: p.amount })),
+    ...r.periods.filter((p) => isDue(p, at) && p.amount > 0).map((p) => ({ at: p.start_at, key: 'alquiler', amount: p.amount })),
     ...r.charges.filter((c) => !choferes.isCredit(c)).map((c) => ({ at: c.date || '', key: LABELS[c.kind] ? c.kind : 'otro', amount: c.amount, km: c.km || 0 })),
     ...(r.late_fee.total ? [{ at: now, key: 'atraso', amount: r.late_fee.total }] : []),
   ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
@@ -115,7 +114,7 @@ function viewOf(db, r) {
     pending: r.balance.pending,
     due_today: dueToday(r, now, at),
     breakdown: breakdown(r, now, at),
-    due_periods: r.periods.filter((p) => isDue(p, now, at)).map((p) => p.n), // para el resumen en PDF: las jornadas que ya se deben
+    due_periods: chargedDays(r).filter((p) => isDue(p, at)).map((p) => p.n), // para el resumen en PDF: las jornadas que ya se deben
     plans: plansOf(r),
     paid_until: paidUntil,
     week: week ? { pct: week.pct, net: week.net, from: week.from } : null,
