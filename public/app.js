@@ -4924,6 +4924,8 @@ function choferesCards(c) {
       c.owing.map(
         (r) =>
           `<div class="dayrow"><span class="plate">${esc(r.vehicle_plate || '')}</span><div><a href="#/reservas/${r.id}"><b>${esc(r.customer_name)}</b></a>${
+            r.cover ? `<small>Cubre ${[...new Set(r.cover)].map(fmtD).join(' al ')}</small>` : ''
+          }${
             r.late_fee ? `<small>incluye ${money(r.late_fee)} de recargo por atraso</small>` : ''
           }</div><div><small>Debe${r.days_owed >= 1 ? ` ${num(r.days_owed)} ${periodWord(r.days_owed)}` : ''}</small><b class="error">${money(r.pending)}</b></div>${waLink(r)}</div>`,
       ),

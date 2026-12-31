@@ -755,7 +755,15 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
     .all(...(branch ? [branch, branch] : []))
     .map((x) => getReservation(db, x.id));
   const now = nowLocal();
-  const owing = rentals
+  // Los cubres que ya empezaron y deben (César, 30/12). Se guardan finalizados; los que ya pagaron todo ni se abren.
+  const covers = db
+    .prepare(
+      `SELECT id FROM reservations r WHERE source = 'cubre' AND status = 'finalizada' AND pickup_at <= ?${branch ? ' AND (pickup_branch_id = ? OR return_branch_id = ?)' : ''}
+       AND (total > (SELECT COALESCE(SUM(CASE kind WHEN 'pago' THEN amount WHEN 'devolucion' THEN -amount END), 0) FROM payments WHERE reservation_id = r.id) OR EXISTS (SELECT 1 FROM rental_charges WHERE reservation_id = r.id))`,
+    )
+    .all(now, ...(branch ? [branch, branch] : []))
+    .map((x) => getReservation(db, x.id));
+  const owing = [...rentals, ...covers]
     .filter((r) => r.balance.due_today > 0.005) // se cobra por día: debe el que debe hasta hoy, no el que tiene la semana cargada (César, 30/12)
     .map((r) => {
       // Días que debe: lo pendiente del alquiler (sin recargos ni multas) sobre el precio del último período (con días a distinto precio es aproximado).
@@ -765,7 +773,7 @@ function dashboardChoferes(db, getReservation, today, branch = null) {
       const last = r.periods[r.periods.length - 1];
       const perDay = last && parseLocal(last.end_at) - parseLocal(last.start_at) < DAY / 2 + 3600000 ? 2 : 1;
       const days_owed = day > 0 && rent > 0 ? Math.floor((rent / day / perDay) * 10) / 10 : 0;
-      return { id: r.id, code: r.code, customer_name: r.customer_name, customer_phone: r.customer_phone, vehicle_plate: r.vehicle_plate, pending: r.balance.due_today, late_fee: r.late_fee.total, days_owed };
+      return { id: r.id, code: r.code, customer_name: r.customer_name, customer_phone: r.customer_phone, vehicle_plate: r.vehicle_plate, pending: r.balance.due_today, late_fee: r.late_fee.total, days_owed, cover: r.cover_days && r.cover_days.length ? [r.cover_days[0].start_at, r.cover_days[r.cover_days.length - 1].start_at].map((d) => d.slice(0, 10)) : null };
     })
     .sort((a, b) => b.pending - a.pending);
   const license_expired = rentals

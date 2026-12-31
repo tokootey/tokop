@@ -193,6 +193,25 @@ test('cubre en un turno libre: ocupa el turno esos días, debe su tarifa y al te
   assert.equal(f.cell('AA 1', 'noche', day(0)).state, 'libre');
 });
 
+test('Hoy: el cubre que debe sale entre los que deben, con sus días, hasta que paga', () => {
+  const f = fleet();
+  const a = f.car('AA 1');
+  const ana = f.rent(a, 'Ana', 'manana');
+  const beto = f.who('Beto');
+  T.addCover(f.db, ana, { customer_id: beto, from: day(-2), to: day(-1) });
+  T.addCover(f.db, ana, { customer_id: f.who('Caro'), from: day(1), to: day(1) }); // todavía no empezó
+  const owing = () => C.dashboardChoferes(f.db, R.getReservation, day(0)).owing.filter((r) => r.cover);
+  const [k, ...rest] = owing();
+  const total = rateOf(day(-2)) + rateOf(day(-1));
+  assert.deepEqual([rest.length, k.customer_name, k.vehicle_plate, k.pending, k.cover], [0, 'Beto', 'AA 1', total, [day(-2), day(-1)]]);
+  R.addPayment(f.db, k.id, { kind: 'pago', method: 'efectivo', amount: 10000 });
+  assert.equal(owing()[0].pending, total - 10000);
+  R.addPayment(f.db, k.id, { kind: 'pago', method: 'efectivo', amount: total - 10000 });
+  assert.equal(owing().length, 0);
+  C.addCharge(f.db, f.get(k.id), { kind: 'multa', amount: 5000, date: day(-1), description: 'Semáforo' });
+  assert.equal(owing()[0].pending, 5000, 'pagó el cubre pero debe una multa');
+});
+
 test('finalizar turno: el chofer sigue con su turno, pero el calendario marca que hoy ya entregó el auto', () => {
   const f = fleet();
   const a = f.car('AA 1');
