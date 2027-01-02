@@ -1244,6 +1244,14 @@ const RES_FILTERS = [
   ['cancelada,no_show', 'Canceladas y no show'],
   ['all', 'Todas'],
 ];
+// Terminadas de choferes: con deuda o pagadas. 'al_dia' = cubre con días que todavía no se sumaron: ni debe ni está pagado.
+const DEBT_FILTERS = [['', 'Todas'], ['deben', 'Deben'], ['pagadas', 'Pagadas']];
+const debtOf = (r) => (r.due_today > 0.005 ? 'deben' : r.pending > 0.005 ? 'al_dia' : 'pagadas');
+const DEBT_CELL = {
+  deben: (r) => `<b class="error">${money(r.due_today)}</b>`,
+  pagadas: () => '<span class="badge b-disponible">Pagada</span>',
+  al_dia: () => '<span class="muted">Al día</span>',
+};
 on(/^\/reservas$/, async (view) => {
   view.innerHTML = `
     <div class="page-head"><h1>Reservas</h1>${excelButton()}</div>
@@ -1258,7 +1266,13 @@ on(/^\/reservas$/, async (view) => {
       <label>Hasta<input type="date" name="to"/></label>
       </div></details>
     </form>
+    <div class="toolbar hidden" id="res-debts">
+      <div class="chips" role="group" aria-label="Pago">${DEBT_FILTERS.map(([v, l]) => `<button type="button" class="chip" data-debt="${v}">${l} <span class="chip-n"></span></button>`).join('')}</div>
+      <button class="btn" type="button" id="debts-pdf">PDF de deudas</button>
+    </div>
     <div class="table-wrap" id="res-table"></div>`;
+  let rows = [];
+  let debt = '';
   const query = () => {
     const f = formData($('#res-filter'));
     const qs = new URLSearchParams();
@@ -1272,14 +1286,26 @@ on(/^\/reservas$/, async (view) => {
     return qs;
   };
   const load = async () => {
-    const rows = await GET(`/reservations?${query()}`);
-    $('#res-table').innerHTML = rows.length
-      ? `<table><thead><tr><th>Código</th><th>Cliente</th><th>Retiro</th><th>Devolución</th><th>Cat.</th><th>Vehículo</th><th>Estado</th><th class="right">Total</th></tr></thead><tbody>
-        ${rows
+    const debts = choferesMode() && $('#res-filter [name=status]').value === 'finalizada';
+    rows = await GET(`/reservations?${query()}${debts ? '&limit=2000' : ''}`); // con todas: el PDF no puede dejar deudas viejas afuera
+    $('#res-debts').classList.toggle('hidden', !debts);
+    draw(debts);
+  };
+  const draw = (debts) => {
+    const list = debts ? rows.filter((r) => !debt || debtOf(r) === debt) : rows;
+    $$('[data-debt]', view).forEach((b) => {
+      b.classList.toggle('on', b.dataset.debt === debt);
+      b.setAttribute('aria-pressed', String(b.dataset.debt === debt));
+      $('.chip-n', b).textContent = rows.filter((r) => !b.dataset.debt || debtOf(r) === b.dataset.debt).length;
+    });
+    $('#debts-pdf').disabled = !rows.some((r) => debtOf(r) === 'deben');
+    $('#res-table').innerHTML = list.length
+      ? `<table><thead><tr><th>Código</th><th>Cliente</th>${debts ? '<th class="right">Debe</th>' : ''}<th>Retiro</th><th>Devolución</th><th>Cat.</th><th>Vehículo</th><th>Estado</th><th class="right">Total</th></tr></thead><tbody>
+        ${list
           .map(
             (r) => `<tr class="click" data-href="#/reservas/${r.id}">
               <td class="nowrap"><b>${esc(r.code)}</b>${sourceBadge(r.source)}</td>
-              <td>${esc(r.customer_name)}</td>
+              <td>${esc(r.customer_name)}</td>${debts ? `<td class="right nowrap">${DEBT_CELL[debtOf(r)](r)}</td>` : ''}
               <td class="nowrap">${fmtDT(r.pickup_at)}<br><small class="muted">${esc(r.pickup_branch_name || '')}</small></td>
               <td class="nowrap">${fmtDT(r.return_at)}<br><small class="muted">${esc(r.return_branch_name || '')}</small></td>
               <td>${esc(r.category_code)}</td>
@@ -1290,6 +1316,17 @@ on(/^\/reservas$/, async (view) => {
           .join('')}</tbody></table>`
       : '<div class="card muted">No hay reservas con esos filtros.</div>';
   };
+  $$('[data-debt]', view).forEach((b) =>
+    b.addEventListener('click', () => {
+      debt = b.dataset.debt;
+      draw(true);
+    }),
+  );
+  $('#debts-pdf').addEventListener('click', () => {
+    if (!window.jspdf) return toast('No se pudo cargar el generador de PDF. Recargá la página e intentá de nuevo.', true);
+    const { doc, filename } = buildDebtsPdf(rows.filter((r) => debtOf(r) === 'deben'));
+    doc.save(filename);
+  });
   $('[data-excel]', view)?.addEventListener('click', async () => {
     const rows = await run(() => GET(`/reservations?${query()}&limit=2000`));
     if (rows.length === 2000) toast('Son muchas: se bajaron las 2000 más nuevas. Filtrá por fechas para las demás.', true);
@@ -1412,6 +1449,28 @@ function buildCashPdf(c, branchName, account = '') {
   doc.setFontSize(8).setTextColor(120).text(`Emitido el ${new Date().toLocaleString(locale())} por ${state.user.name}.`, M, 290);
   const name = ['caja', c.date, oneDay ? '' : `a-${c.to}`, account.replace(/[^\p{L}\d]+/gu, '-')].filter(Boolean).join('-');
   return { doc, filename: `${name}.pdf` };
+}
+/** PDF de las reservas terminadas que deben (César, 02/01): número, apellido y nombre, e importe. Por nombre, así las de un mismo chofer quedan juntas. */
+function buildDebtsPdf(rows) {
+  const { jsPDF } = window.jspdf;
+  const doc = localizePdf(new jsPDF({ unit: 'mm', format: 'a4' }));
+  const table = (opts) => (typeof window.autoTable === 'function' ? window.autoTable(doc, localizeTable(opts)) : doc.autoTable(localizeTable(opts)));
+  const M = 15;
+  const bold = (content) => ({ content, styles: { fontStyle: 'bold', fillColor: [230, 235, 240] } });
+  const list = [...rows].sort((a, b) => a.customer_name.localeCompare(b.customer_name) || a.id - b.id);
+  doc.setFont('helvetica', 'bold').setFontSize(15).text('RESERVAS TERMINADAS CON DEUDA', M, 18);
+  doc.setFont('helvetica', 'normal').setFontSize(10).text(`${state.settings.company_name || ''} · ${fmtD(ymd(new Date()))}`, M, 25);
+  table({
+    theme: 'grid',
+    startY: 31,
+    margin: { left: M, right: M },
+    styles: { fontSize: 10, cellPadding: 1.8, lineColor: [200, 200, 200], lineWidth: 0.2, textColor: [17, 17, 17] },
+    headStyles: { fillColor: [31, 41, 55], textColor: 255 },
+    columnStyles: { 0: { cellWidth: 38 }, 2: { halign: 'right', cellWidth: 42 } },
+    head: [['Reserva', 'Apellido y nombre', 'Importe']],
+    body: [...list.map((r) => [r.code, r.customer_name, money(r.due_today)]), ['', bold('TOTAL'), bold(money(list.reduce((a, r) => a + r.due_today, 0)))]],
+  });
+  return { doc, filename: `deudas-${ymd(new Date())}.pdf` };
 }
 /**
  * Resumen para el chofer (A4), con el formato que pidió César (24/12): alquileres y cargos, menos pagos y descuentos, y el saldo.

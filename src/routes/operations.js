@@ -138,6 +138,10 @@ function operationsRoutes(db, { publicQuery = '' } = {}) {
          ORDER BY r.pickup_at DESC LIMIT ?`,
       )
       .all(...params, Math.min(Number(req.query.limit) || 300, 2000));
+    // Choferes: las terminadas (y los cubres) van con lo que deben, para saber a quién cobrarle (César, 02/01).
+    // shortcut: abre cada reserva para calcular su saldo; si llegan a ser miles, pasarlo a una consulta.
+    if (choferes.isChoferes(getSettings(db)))
+      for (const row of rows) if (row.status === 'finalizada') ({ due_today: row.due_today, pending: row.pending } = R.getReservation(db, row.id).balance);
     res.json(rows);
   });
 
